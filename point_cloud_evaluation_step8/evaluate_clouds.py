@@ -18,7 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from threading import Event, Lock
+from threading import Event, Lock, Timer
 from time import monotonic
 from typing import Iterator, TextIO, TypedDict
 
@@ -27,6 +27,7 @@ from validate_registration import nonnegative_distance, positive_distance, valid
 
 THRESHOLD_M = 0.05
 VOXEL_SIZE_M = 0.05
+TIMEOUT_S = 1800
 EVALUATION_BACKEND = "pointcloud_metrics_cli"
 UPSTREAM_METRIC_MAP = {
     "chamfer_distance_m": "chamfer_distance",
@@ -90,14 +91,30 @@ class ReferenceProvenance(TypedDict):
 
 
 class RunControl:
-    def __init__(self) -> None:
+    """Cancellation for the whole run, or for one map when created with a parent.
+
+    A per-map control also stops the processes it started when its time limit
+    expires; the parent still sees those processes, so cancelling the run stops them too.
+    """
+
+    def __init__(self, parent: "RunControl | None" = None) -> None:
         self.cancelled = Event()
         self.lock = Lock()
         self.processes: dict[int, subprocess.Popen[str]] = {}
+        self.parent = parent
+        self.expired_message: str | None = None
 
     def check_cancelled(self) -> None:
+        if self.expired_message is not None:
+            raise TimeoutError(self.expired_message)
         if self.cancelled.is_set():
             raise RuntimeError("evaluation cancelled")
+        if self.parent is not None:
+            self.parent.check_cancelled()
+
+    def expire(self, message: str) -> None:
+        self.expired_message = message
+        self.cancel()
 
     @staticmethod
     def signal_process(process: subprocess.Popen[str], signum: int) -> None:
@@ -132,6 +149,11 @@ class RunControl:
                     bufsize=1, start_new_session=True,
                 )
                 self.processes[process.pid] = process
+            if self.parent is not None:
+                with self.parent.lock:
+                    self.parent.processes[process.pid] = process
+                # The run may have been cancelled before the parent knew this process.
+                self.check_cancelled()
             yield process
         finally:
             if process is not None:
@@ -144,8 +166,10 @@ class RunControl:
                 finally:
                     if process.stdout is not None:
                         process.stdout.close()
-                    with self.lock:
-                        self.processes.pop(process.pid, None)
+                    for control in (self, self.parent):
+                        if control is not None:
+                            with control.lock:
+                                control.processes.pop(process.pid, None)
 
 
 @dataclass
@@ -261,6 +285,12 @@ class ProgressDisplay:
 def positive_jobs(value: str) -> int:
     if not re.fullmatch(r"[1-9][0-9]*", value):
         raise argparse.ArgumentTypeError("jobs must be a positive integer")
+    return int(value)
+
+
+def timeout_seconds(value: str) -> int:
+    if not re.fullmatch(r"0|[1-9][0-9]*", value):
+        raise argparse.ArgumentTypeError("timeout must be a nonnegative integer number of seconds")
     return int(value)
 
 
@@ -836,7 +866,7 @@ def run_workers(
     pending: list[str], records: dict[str, dict[str, object]],
     registration: Path, reference_source: Path, reference_ply: Path,
     output: Path, provenance: ReferenceProvenance, control: RunControl, *,
-    jobs: int, force: bool, voxel_size: float, threshold: float,
+    jobs: int, force: bool, voxel_size: float, threshold: float, timeout: int,
 ) -> None:
     tasks: Queue[str] = Queue()
     events: Queue[ProgressEvent] = Queue()
@@ -853,14 +883,26 @@ def run_workers(
                 algo = tasks.get_nowait()
             except Empty:
                 return
-            worker = Worker(slot, algo, events, control)
+            worker = Worker(slot, algo, events, RunControl(control))
             started = monotonic()
             worker.emit(f"START; log: {output / algo / 'evaluation.log'}", stage=1)
-            values = evaluate_algorithm(
-                algo, registration / algo / "registered.laz", reference_source,
-                output / algo, provenance["points"], provenance["sha256"], reference_ply,
-                worker, force, voxel_size=voxel_size, threshold=threshold,
-            )
+            timer = None
+            if timeout:
+                timer = Timer(
+                    timeout, worker.control.expire,
+                    args=(f"evaluation exceeded the {timeout} s time limit and was stopped",),
+                )
+                timer.daemon = True
+                timer.start()
+            try:
+                values = evaluate_algorithm(
+                    algo, registration / algo / "registered.laz", reference_source,
+                    output / algo, provenance["points"], provenance["sha256"], reference_ply,
+                    worker, force, voxel_size=voxel_size, threshold=threshold,
+                )
+            finally:
+                if timer is not None:
+                    timer.cancel()
             elapsed = monotonic() - started
             message = (
                 f"DONE in {elapsed:.1f}s" if values["status"] == "evaluated"
@@ -942,6 +984,11 @@ def main() -> int:
     parser.add_argument(
         "--threshold", type=positive_distance, default=THRESHOLD_M,
         help="precision/recall distance threshold in meters (default: 0.05)",
+    )
+    parser.add_argument(
+        "--timeout", type=timeout_seconds, default=TIMEOUT_S,
+        help=f"per-map time limit in seconds; an exceeded map is stopped and recorded as failed "
+             f"(default: {TIMEOUT_S}; 0 disables the limit)",
     )
     parser.add_argument("--merge-only", action="store_true", help="rebuild summaries without replacing per-map results")
     parser.add_argument(
@@ -1054,7 +1101,7 @@ def run_locked(
             run_workers(
                 pending, records_by_id, registration, reference_source, reference_ply,
                 output, provenance, control, jobs=args.jobs, force=args.force,
-                voxel_size=args.voxel_size, threshold=args.threshold,
+                voxel_size=args.voxel_size, threshold=args.threshold, timeout=args.timeout,
             )
         except (*EVALUATION_ERRORS, KeyboardInterrupt, SystemExit):
             merge_worker_reports(

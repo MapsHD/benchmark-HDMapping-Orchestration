@@ -14,10 +14,11 @@ FORCE=true
 VOXEL_SIZE=0.05
 THRESHOLD=0.05
 JOBS=1
+TIMEOUT=1800
 
 usage() {
     echo "Usage: $0 [--data-dir DIRECTORY] [--registration-dir DIRECTORY] [--output-dir DIRECTORY]"
-    echo "          [--voxel-size METERS] [--threshold METERS] [--jobs N] [--no-force] [--merge-only]"
+    echo "          [--voxel-size METERS] [--threshold METERS] [--jobs N] [--timeout SECONDS] [--no-force] [--merge-only]"
     echo
     echo "Step 8: compare Step 7 registered clouds against the FARO ground-truth LAZ."
     echo "Input defaults to \$HOME/hdmapping-benchmark/data."
@@ -29,6 +30,7 @@ usage() {
     echo "Set ONLY_ALGOS=\"id1 id2 ...\" to select algorithms from algorithms.conf."
     echo "Set HDMAPPING_BUILD_JOBS to limit compilation parallelism (default: 2)."
     echo "Use --jobs N for simultaneous algorithm evaluations (default: 1; positive integer)."
+    echo "Use --timeout SECONDS to stop a map's evaluation and record it as failed (default: 1800; 0 disables)."
     echo "Shows per-worker stage bars in a terminal, or timestamped worker progress otherwise."
     echo "Workers save separate reports; combined CSV/Markdown/LaTeX reports are merged after all finish."
     echo "Only one run can write to an evaluation output directory at a time."
@@ -79,6 +81,14 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             JOBS="$2"
+            shift 2
+            ;;
+        --timeout)
+            if [[ $# -lt 2 || ! "$2" =~ ^(0|[1-9][0-9]*)$ ]]; then
+                echo "ERROR: --timeout requires a nonnegative integer number of seconds" >&2
+                exit 1
+            fi
+            TIMEOUT="$2"
             shift 2
             ;;
         --no-force)
@@ -179,7 +189,12 @@ echo "FARO reference: $FARO_REFERENCE"
 echo "Registration results: $REGISTRATION_DIR"
 echo "Evaluation results: $OUTPUT_DIR"
 echo "Voxel size: $VOXEL_SIZE m; precision/recall threshold: $THRESHOLD m"
-EVALUATION_ARGS=(--voxel-size "$VOXEL_SIZE" --threshold "$THRESHOLD" --jobs "$JOBS")
+if [[ "$TIMEOUT" == 0 ]]; then
+    echo "Per-map time limit: none"
+else
+    echo "Per-map time limit: $TIMEOUT s"
+fi
+EVALUATION_ARGS=(--voxel-size "$VOXEL_SIZE" --threshold "$THRESHOLD" --jobs "$JOBS" --timeout "$TIMEOUT")
 DOCKER_ARGS=(--rm --init --sig-proxy=true)
 if [[ "$FORCE" == true ]]; then
     echo "WARNING: selected eligible evaluation results will be permanently replaced (default; use --no-force to preserve them)."

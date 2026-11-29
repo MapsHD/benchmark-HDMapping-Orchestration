@@ -573,6 +573,12 @@ cd ~/hdmapping-benchmark/data
 
 The script builds `hdmapping_point_cloud_evaluation`. `--jobs N` controls the
 maximum number of simultaneous algorithm evaluations; the default is **1**.
+`--timeout SECONDS` limits each map's evaluation (hashing, conversion and metrics)
+to **1800 s (30 min) by default**; `--timeout 0` disables the limit. A map that
+exceeds it has its converter or evaluator processes stopped and is recorded as
+failed in `failure.json` and the summary reports; the remaining maps continue.
+As with any failed map, Step 8 then exits nonzero, so the automatic runner stops
+before Step 9.
 
 #### Run with options
 

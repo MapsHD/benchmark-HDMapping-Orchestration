@@ -195,10 +195,12 @@ Do it one algorithm at a time:
    `canonical-ros2` (ROS2 bag). HDMapping-LIO's input, `hdmapping` (the session), is already produced
    here and is the same for every dataset, so step 2 checks out that repo's `Bunker-DVI-Dataset-reg-1` branch
    (`BRANCH_OVERRIDE` in `clone_github_repositories_step2.sh`) until it has a `hdmapping-benchmark-canonical` branch.
+   HDMapping-LIO lite (`hdmapping-lio-lite`, [hdmapping-lio-lite](https://github.com/michalpelka/hdmapping-lio-lite)) reads
+   the same session and is checked out the same way.
 5. Run `./start_benchmark.sh <algo>`.
 
 Step 2 skips repos without that branch on GitHub, and step 3 skips algorithms whose input is still a
-Livox one (`raw`, `pc`, `ros2`, `ros2-lidar`). Converted so far: fast-lio, lio-sam, kiss-icp, faster-lio, point-lio, ig-lio, pv-lio, r-voxelmap, dlio, dlo, ct-icp, lio-ekf, lego-loam, form, nv-liom, se3-lio, dalislam, voxelslam, log-lio2, sr-lio, floam, map-lio, super-lio, i2ekf-lo, voxel-map, slict, c3p-voxelmap, mm-lins, bievr-lio, d-lio, ellipselio, genz-icp, glim, lidar_odometry_ros_wrapper, mola, superOdom, pin-slam, resple, rko-lio.
+Livox one (`raw`, `pc`, `ros2`, `ros2-lidar`). Converted so far: fast-lio, lio-sam, kiss-icp, faster-lio, point-lio, ig-lio, pv-lio, r-voxelmap, dlio, dlo, ct-icp, lio-ekf, lego-loam, form, nv-liom, se3-lio, dalislam, voxelslam, log-lio2, sr-lio, floam, map-lio, super-lio, i2ekf-lo, voxel-map, slict, c3p-voxelmap, mm-lins, bievr-lio, d-lio, ellipselio, genz-icp, glim, lidar_odometry_ros_wrapper, mola, superOdom, pin-slam, resple, rko-lio, genz-lio, fmcw-lio, glass-lio, fr-lio, resple2, vina-slam, hp2-slam, kiss-slam, pelorus.
 
 **Exception, code patches:** where a config cannot describe the sensor, the branch patches the algorithm's code
 in its Dockerfile, with a guard that fails the build if the patched line changes upstream. So far:
@@ -229,6 +231,19 @@ in its Dockerfile, with a guard that fails the build if the patched line changes
 
 ## Known issues
 
+- **Added 2026-11-29 (tested on keble-college-02):** genz-lio, fmcw-lio, glass-lio, fr-lio, resple2,
+  vina-slam, hp2-slam, kiss-slam, pelorus and hdmapping-lio-lite. Wrapper-side adaptations, no algorithm code patched:
+  - FMCW-LIO runs in its Ouster mode (`lidar_type: 4`, reads `t` in ns): its Velodyne mode scales `time` by 1e-3
+    (microseconds), off for the canonical seconds.
+  - glass-lio reads only the livox_ros_driver2 layout; the wrapper's `livox_format_bridge` now also converts the
+    canonical cloud (`ring` -> `line`, no `tag`) and uses reliable QoS (best-effort lost a third of the 1.7 MB clouds).
+    Its IMU init gate is 0.2 rad/s (handheld start). It still processes about 90% of the scans (APE 0.131 m).
+  - fr-lio reads the PointCloud2 directly (Velodyne mode, no Livox accumulator), from its indoors.yaml. It
+    diverges on keble-college-02 (APE 131 km; 7.9 km with outdoors.yaml) and is left unpatched. Two causes are
+    in its code: its IMU callback scales acceleration by 9.81 (it assumes an IMU in g), which breaks its
+    IMU-rate published odometry on the canonical m/s^2 IMU; and `sync_packages` drops all buffered scans but
+    the newest, so it skips most of the ~60k-point canonical scans. Patching both gave APE 0.073 m in a test,
+    but changes the algorithm, so the benchmark keeps fr-lio as published.
 - **IMU lever arm:** see "Canonical bag". The accelerations are not transferred to the lidar origin.
 - **Faster-LIO is worse on the canonical bag than on the Livox route** (keble-college-02: APE 0.103 m and map
   F-score 0.367, against 0.064 m and 0.552). Its canonical config is its upstream `velodyne.yaml` with only the

@@ -5,7 +5,7 @@ Benchmark of LiDAR odometry algorithms on two datasets:
 - [Oxford Spires](https://huggingface.co/datasets/ori-drs/oxford_spires_dataset) (handheld, Hesai QT64 lidar,
   Alphasense IMU), the default; steps 1-8.
 - [KITTI odometry](https://www.cvlibs.net/datasets/kitti/eval_odometry.php) (car, Velodyne HDL-64E, OXTS IMU),
-  with `DATASET=kitti`; steps 1-6, see [KITTI](#kitti).
+  with `DATASET=kitti`; steps 1-6, see [KITTI details](#kitti-details). The tutorial below uses KITTI.
 
 The algorithms read a **canonical bag** instead of the Livox bags of the other
 branches; each needs a `hdmapping-benchmark-canonical` branch in its own
@@ -19,8 +19,9 @@ downloaded and built by the scripts; nothing has to be fetched by hand.
 
 # Tutorial
 
-Runs the pipeline step by step on `2024-03-12-keble-college-02` for two
-algorithms. Use one terminal and run the blocks in order.
+Runs the pipeline step by step on **KITTI sequence 07** for two algorithms (fast-lio and dlio). Use one
+terminal **on the desktop** and run the blocks in order. For Oxford Spires instead, see
+[Oxford Spires instead of KITTI](#oxford-spires-instead-of-kitti) at the end of the tutorial.
 
 ## Setup
 
@@ -45,24 +46,28 @@ git clone https://github.com/MapsHD/benchmark-HDMapping-Orchestration.git
 cd benchmark-HDMapping-Orchestration
 git checkout KITTI-canonical
 find . -name '*.sh' -exec chmod +x {} +
-export ONLY_ALGOS="fast-lio pv-lio"   # IDs from algorithms.conf; unset = all
+export DATASET=kitti KITTI_SEQUENCE=07   # read by validate.sh and start_benchmark.sh
+export ONLY_ALGOS="fast-lio dlio"        # IDs from algorithms.conf; unset = all
 ```
+
+Keep this terminal open: the `export`s are needed by the blocks below. If you open a new terminal, run the two
+`export` lines again.
 
 ## Step 1. Download and convert
 
-Builds the `hdmapping-tools` and `oxford-spires-tools` images, downloads the
-sequence from Hugging Face and converts it. An interrupted run resumes.
+Builds the `hdmapping-tools` and `oxford-spires-tools` images (the second one is also used for KITTI), downloads
+the KITTI 07 bag, its ground truth and the KITTI calibration, and converts them. An interrupted run resumes.
 
 ```shell
 cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
-prepare_data_step1/oxford_spires/prepare.sh
+prepare_data_step1/kitti/prepare.sh 07
 ./validate.sh
 ```
 
-**Check:** `validate.sh` reports `failed=0`, and the data folder has
-`keble-college-02.bag`, `keble-college-02-ros2/`, `keble-college-02-hdmapping/`,
-`ground_truth.tum`, `HDMappingGroundTruth/` and `TLS-FARO-Focus/map_gt_0.01.laz`
-(the Oxford TLS map, under the Bunker name).
+**Check:** `prepare.sh` prints `ground truth: 1101 poses; time 0 = first scan ... + +0.481 s` and
+`=== KITTI inputs ready ... ===`; `validate.sh` reports `passed=15 failed=0`; and `~/hdmapping-benchmark/data`
+has `kitti-07.bag`, `kitti-07-ros2/`, `kitti-07-hdmapping/`, `ground_truth.tum`, `HDMappingGroundTruth/` and
+`canonical_sensor` (containing `hdl64`).
 
 ## Step 2. Clone and build the algorithms
 
@@ -71,19 +76,19 @@ cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
 ./clone_github_repositories_step2/clone_github_repositories_step2.sh hdmapping-benchmark-canonical
 ```
 
-**Check:** `~/hdmapping-benchmark/benchmark-FAST-LIO-to-HDMapping/` and
-`benchmark-PV-LIO-to-HDMapping/` exist and no build failures are listed.
+**Check:** `~/hdmapping-benchmark/benchmark-FAST-LIO-to-HDMapping/` and `benchmark-DLIO-to-HDMapping/` exist,
+and the output ends with `=== All Docker images built ===`.
 
 ## Step 3. Run the algorithms
 
 ```shell
 cd ~/hdmapping-benchmark/data
 ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/run_benchmark_step3/run_benchmark_step3.sh \
-    keble-college-02.bag keble-college-02-ros2 .
+    kitti-07.bag kitti-07-ros2 .
 ```
 
-**Check:** `fast-lio/output_hdmapping-fast-lio/session.json` and
-`pv-lio/output_hdmapping-pv-lio/session.json` exist in the data folder.
+**Check:** it prints `=== Canonical bag sensor: hdl64 ===`, and `fast-lio/output_hdmapping-fast-lio/session.json`
+and `dlio/output_hdmapping-dlio/session.json` exist in the data folder.
 
 ## Steps 4-6. Trajectories, APE/RPE and overlap
 
@@ -94,59 +99,67 @@ cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
 python3 overlap_step6/overlap.py
 ```
 
-**Check:** `tum/` has `ape_table_github.md`, `rpe_table_github.md`,
-`overlap_results.md` and the plots `trajectories_xy_*.png`.
+**Check:** `~/hdmapping-benchmark/data/tum/` has `ape_table_github.md`, `rpe_table_github.md`,
+`overlap_results.md` and the plots `trajectories_xy_*.png`. On 2026-12-02 the APE RMSE was 0.619 m for
+fast-lio and 0.654 m for dlio; expect similar values.
 
-## Steps 7-8. Point-cloud registration and evaluation
-
-```shell
-cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
-./registration_step7/run_registration_step7.sh
-./point_cloud_evaluation_step8/run_evaluation_step8.sh --timeout 900
-```
-
-**Check:** `step7_registration/registration_summary.csv` shows `registered` and
-`step8_evaluation/evaluation_summary.md` shows `evaluated` with the metrics.
+**KITTI stops here.** Steps 7-8 need a TLS map, which KITTI does not have.
 
 ## Everything at once
 
-```shell
-unset ONLY_ALGOS
-cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
-./start_benchmark.sh                     # all algorithms
-./start_benchmark.sh fast-lio pv-lio     # a subset
-```
-
-Step 1 is skipped when its outputs exist. **Steps 7 and 8 replace existing
-results**; add `--no-force` to keep them. For another core sequence (only those
-have ground truth), see [Running another sequence](#running-another-sequence).
-
-**Do not use `clean.sh` on this branch**: it is written for the Bunker layout
-and stops because `data/reg-1.bag` is missing.
-
-# KITTI
-
-Same pipeline, steps 1-6 only (KITTI has no TLS map, so no steps 7-8). Step 1 downloads the ready-made ROS1
-bag and ground truth of [kitti_to_ros](https://huggingface.co/datasets/kubchud/kitti_to_ros) and the KITTI
-calibration by itself (`prepare_data_step1/kitti/prepare.sh`), writes `<data>/canonical_sensor` = `hdl64`, and
-fits the ground truth's time offset to the IMU.
-
-Sequences: `00 01 02 04 05 06 07 08 09 10` (03 has no ready-made bag). Default `07`.
-
-The whole run, in a terminal on the desktop:
+All steps for all algorithms, in `tmux` (takes hours, see the requirements):
 
 ```shell
 tmux new -s kitti
 # inside tmux:
+unset ONLY_ALGOS
 cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
 DATASET=kitti KITTI_SEQUENCE=07 ./start_benchmark.sh 2>&1 | tee ~/hdmapping-benchmark/kitti-07-run.log
 ```
 
-Detach with `Ctrl-b d`, come back with `tmux attach -t kitti`. Add algorithm IDs at the end for a subset, e.g.
-`... ./start_benchmark.sh fast-lio pv-lio`. To run `validate.sh` by hand, give it the same variables:
-`DATASET=kitti KITTI_SEQUENCE=07 ./validate.sh`.
+Add algorithm IDs at the end of the `./start_benchmark.sh` line for a subset. Step 1 is skipped when its
+outputs exist. For another sequence, see [Running another sequence](#running-another-sequence) first.
 
-**Check, in this order:**
+**Do not use `clean.sh` on this branch**: it is written for the Bunker layout
+and stops because `data/reg-1.bag` is missing.
+
+## Oxford Spires instead of KITTI
+
+Same blocks, with these changes (use a fresh data folder, see
+[Running another sequence](#running-another-sequence)):
+
+- Setup: `unset DATASET KITTI_SEQUENCE` (Oxford Spires is the default; sequence `2024-03-12-keble-college-02`,
+  or set `OXFORD_SPIRES_SEQUENCE`).
+- Step 1: `prepare_data_step1/oxford_spires/prepare.sh` instead of the KITTI one. The data folder then has
+  `keble-college-02.bag`, `keble-college-02-ros2/`, `keble-college-02-hdmapping/`, `ground_truth.tum`,
+  `HDMappingGroundTruth/` and `TLS-FARO-Focus/map_gt_0.01.laz` (the Oxford TLS map, under the Bunker name).
+- Step 3: `run_benchmark_step3.sh keble-college-02.bag keble-college-02-ros2 .`; the sensor is `qt64`.
+- After Steps 4-6, run Steps 7-8:
+
+  ```shell
+  cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
+  ./registration_step7/run_registration_step7.sh
+  ./point_cloud_evaluation_step8/run_evaluation_step8.sh --timeout 900
+  ```
+
+  **Check:** `step7_registration/registration_summary.csv` shows `registered` and
+  `step8_evaluation/evaluation_summary.md` shows `evaluated` with the metrics. **Steps 7 and 8 replace existing
+  results**; add `--no-force` to keep them.
+- Everything at once: `./start_benchmark.sh` without `DATASET`.
+
+# KITTI details
+
+Steps 1-6 only (KITTI has no TLS map, so no steps 7-8). Step 1 (`prepare_data_step1/kitti/prepare.sh
+[sequence]`) downloads the ready-made ROS1 bag and ground truth of
+[kitti_to_ros](https://huggingface.co/datasets/kubchud/kitti_to_ros) and the KITTI calibration by itself, writes
+`<data>/canonical_sensor` = `hdl64`, and fits the ground truth's time offset to the IMU.
+
+Sequences: `00 01 02 04 05 06 07 08 09 10` (03 has no ready-made bag). Default `07`; choose another with
+`KITTI_SEQUENCE=05` (and `prepare.sh 05` when running Step 1 by hand).
+
+In `tmux`, detach with `Ctrl-b d` and come back with `tmux attach -t kitti`.
+
+**Check a full run (`start_benchmark.sh`), in this order:**
 
 1. Step 1 prints `ground truth: ... poses; time 0 = first scan ... + +0.481 s (gyro z vs ground-truth yaw rate:
    rms 0.0015 rad/s ...)` (07; 05 gives `+0.376 s`, rms 0.0044). It stops with an error if the fit is bad.

@@ -7,18 +7,34 @@ bag** instead of the Livox bags of the other branches; each needs a
 `hdmapping-benchmark-canonical` branch in its own repository, otherwise it is
 skipped.
 
-All data and results go to `~/hdmapping-benchmark/data`.
+All data and results go to `~/hdmapping-benchmark/data`. Everything is
+downloaded and built by the scripts; nothing has to be fetched by hand.
+
+KITTI runs on the `KITTI-canonical` branch, not this one.
+
+**Just want to reproduce a published result?** Go to
+[Reproducing a published run](#reproducing-a-published-run).
 
 # Tutorial
 
 Runs the pipeline step by step on `2024-03-12-keble-college-02` for two
-algorithms. Use one terminal and run the blocks in order.
+algorithms. Use one terminal **on the desktop** and run the blocks in order.
 
 ## Setup
 
-Requirements: Linux, Git, Python 3, `curl`, `wget`, Docker without `sudo`, an X
-session (some algorithms open windows), about 25 GB per sequence for the download
-plus space for bags, images and results. A GPU is optional (PIN-SLAM only).
+Requirements:
+
+- Linux, Git, Python 3, `curl`, `wget`, `tmux`.
+- Docker usable **without `sudo`** (`docker run hello-world` works as your user).
+- A desktop (X) session: some algorithms open windows, and Step 3 runs Docker with `-it`, so it needs a
+  terminal. Run long jobs in `tmux` started from a terminal **on that desktop** (so `DISPLAY` is set), never
+  with `nohup`, `&` or over a plain SSH session.
+- Disk, for all 51 algorithms (measured, the data folder at the end, download included): keble-college-02
+  about 310 GB, bodleian-library-02 about 330 GB. About 130 GB of that is `data/backup`, Step 4's copy of every
+  algorithm's output. The Docker images take another ~240 GB. Check with `df -h ~` first.
+- Time: about 1 h of image builds the first time; a full run of all algorithms takes most of a day (Step 3 plays
+  the whole sequence once per algorithm in real time; Step 8 allows up to 15 min per map).
+- A GPU is optional (PIN-SLAM only).
 
 ```shell
 mkdir -p ~/hdmapping-benchmark
@@ -92,20 +108,68 @@ cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
 
 ## Everything at once
 
+All steps for all algorithms, in `tmux` (takes hours, see the requirements):
+
 ```shell
+tmux new -s oxford
+# inside tmux:
 unset ONLY_ALGOS
 cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
-./start_benchmark.sh                     # all algorithms
-./start_benchmark.sh fast-lio pv-lio     # a subset
+./start_benchmark.sh 2>&1 | tee ~/hdmapping-benchmark/oxford-run.log                    # all algorithms
+./start_benchmark.sh fast-lio pv-lio 2>&1 | tee ~/hdmapping-benchmark/oxford-run.log    # or a subset
 ```
 
+Detach with `Ctrl-b d`, come back with `tmux attach -t oxford`.
+
+**Check, in this order:** `Validation summary: ... failed=0` after Step 1; `=== Canonical bag sensor: qt64 ===`
+in Step 3; at the end `=== DONE ===` after Step 8. `=== DONE ===` is also printed after each algorithm in
+Step 3; only the last one counts. The results are `data/tum/ape_table_github.md`, `rpe_table_github.md`,
+`overlap_results.md` and `data/step8_evaluation/evaluation_summary.md`.
+
 Step 1 is skipped when its outputs exist. **Steps 7 and 8 replace existing
-results**; add `--no-force` to keep them. For another core sequence (only those
-have ground truth), move the previous results out of the data folder and run
-`OXFORD_SPIRES_SEQUENCE=<sequence> ./start_benchmark.sh`.
+results**; add `--no-force` to keep them. For another sequence, see
+[Running another sequence](#running-another-sequence).
 
 **Do not use `clean.sh` on this branch**: it is written for the Bunker layout
 and stops because `data/reg-1.bag` is missing.
+
+# Running another sequence
+
+Only Oxford Spires *core* sequences have ground truth (`gt-tum.txt`); Step 1 stops if it is missing. Run so far
+with all algorithms: `2024-03-12-keble-college-02` (default) and `2024-05-20-bodleian-library-02`.
+
+Step 1 keeps whatever it finds in the data folder, including `ground_truth.tum`, `HDMappingGroundTruth/` and
+`TLS-FARO-Focus/`. **Never start a second sequence in a data folder that holds another one**: it would be scored
+against the old ground truth and TLS map. Move the whole folder away first (same disk, so it is instant):
+
+```shell
+mv ~/hdmapping-benchmark/data ~/hdmapping-benchmark-keble-college-02-$(date +%F)
+tmux new -s oxford
+# inside tmux:
+cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
+OXFORD_SPIRES_SEQUENCE=2024-05-20-bodleian-library-02 ./start_benchmark.sh 2>&1 | tee ~/hdmapping-benchmark/bodleian-run.log
+```
+
+The downloads are in `data/download`; move them back into a new `~/hdmapping-benchmark/data/download` to skip
+downloading again (the calibration is shared by all sequences), or leave them.
+
+# Reproducing a published run
+
+Each run in [benchmark_results](https://github.com/MapsHD/benchmark_results) has a `meta.json` with
+`orchestration_commit` and, in `source`, the commands and anything that was not run from the algorithms'
+`hdmapping-benchmark-canonical` branches. To rerun e.g. `results/oxford-spires-bodleian-library-02/2026-12-01`:
+
+```shell
+cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
+git checkout Oxford-Spires        # or the orchestration_commit from meta.json
+tmux new -s oxford
+# inside tmux:
+OXFORD_SPIRES_SEQUENCE=2024-05-20-bodleian-library-02 ./start_benchmark.sh 2>&1 | tee ~/hdmapping-benchmark/bodleian-run.log
+```
+
+Step 2 always takes the newest commit of each algorithm's branch, so an algorithm changed since the run may
+score differently. Algorithms run in real time against the bag's playback, so results can vary a little
+between runs on the same commits, and a lot for algorithms that are close to diverging.
 
 # Options
 
@@ -245,6 +309,11 @@ in its Dockerfile, with a guard that fails the build if the patched line changes
     the newest, so it skips most of the ~60k-point canonical scans. Patching both gave APE 0.073 m in a test,
     but changes the algorithm, so the benchmark keeps fr-lio as published.
 - **IMU lever arm:** see "Canonical bag". The accelerations are not transferred to the lidar origin.
+- **A stuck algorithm stops the run.** Step 3 has no time limit per algorithm. If the log shows no progress for
+  30 minutes and `docker stats` shows the container near 0% CPU, stop that container (`docker ps`, then
+  `docker stop <name>`); Step 3 goes on with the next algorithm and the stopped one has no result.
+- **lio-ekf has no result on bodleian-library-02**: it recorded a 19.7 GB bag and its converter ran out of memory
+  (`bad_alloc`).
 - **Faster-LIO is worse on the canonical bag than on the Livox route** (keble-college-02: APE 0.103 m and map
   F-score 0.367, against 0.064 m and 0.552). Its canonical config is its upstream `velodyne.yaml` with only the
   sensor description changed, and everything else in that file was tuned for NCLT. A suspect was

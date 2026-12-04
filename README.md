@@ -1,13 +1,21 @@
-# benchmark-HDMapping-Orchestration: Oxford Spires
+# benchmark-HDMapping-Orchestration: canonical bag (Oxford Spires, KITTI)
 
-Benchmark of LiDAR odometry algorithms on the
-[Oxford Spires dataset](https://huggingface.co/datasets/ori-drs/oxford_spires_dataset)
-(handheld, Hesai QT64 lidar, Alphasense IMU). The algorithms read a **canonical
-bag** instead of the Livox bags of the other branches; each needs a
-`hdmapping-benchmark-canonical` branch in its own repository, otherwise it is
-skipped.
+Benchmark of LiDAR odometry algorithms on two datasets:
 
-All data and results go to `~/hdmapping-benchmark/data`.
+- [Oxford Spires](https://huggingface.co/datasets/ori-drs/oxford_spires_dataset) (handheld, Hesai QT64 lidar,
+  Alphasense IMU), the default; steps 1-8.
+- [KITTI odometry](https://www.cvlibs.net/datasets/kitti/eval_odometry.php) (car, Velodyne HDL-64E, OXTS IMU),
+  with `DATASET=kitti`; steps 1-6, see [KITTI](#kitti).
+
+The algorithms read a **canonical bag** instead of the Livox bags of the other
+branches; each needs a `hdmapping-benchmark-canonical` branch in its own
+repository, otherwise it is skipped.
+
+All data and results go to `~/hdmapping-benchmark/data`. Everything is
+downloaded and built by the scripts; nothing has to be fetched by hand.
+
+**Just want to reproduce a published result?** Go to
+[Reproducing a published run](#reproducing-a-published-run).
 
 # Tutorial
 
@@ -16,16 +24,26 @@ algorithms. Use one terminal and run the blocks in order.
 
 ## Setup
 
-Requirements: Linux, Git, Python 3, `curl`, `wget`, Docker without `sudo`, an X
-session (some algorithms open windows), about 25 GB per sequence for the download
-plus space for bags, images and results. A GPU is optional (PIN-SLAM only).
+Requirements:
+
+- Linux, Git, Python 3, `curl`, `wget`, `unzip`, `tmux`.
+- Docker usable **without `sudo`** (`docker run hello-world` works as your user).
+- A desktop (X) session: some algorithms open windows, and Step 3 runs Docker with `-it`, so it needs a
+  terminal. Run long jobs in `tmux` started from a terminal **on that desktop** (so `DISPLAY` is set), never
+  with `nohup`, `&` or over a plain SSH session.
+- Disk, for all 51 algorithms (measured, the data folder at the end): KITTI 07 about 170 GB, KITTI 05 about
+  410 GB, Oxford Spires keble-college-02 about 310 GB. About half of that is `data/backup`, Step 4's copy of
+  every algorithm's output. The Docker images take another ~240 GB. Check with `df -h ~` first.
+- Time, for all algorithms: about 1 h of image builds the first time, then KITTI 07 about 4 h, KITTI 05 about
+  7 h (both measured); an Oxford Spires sequence takes longer because of Steps 7-8.
+- A GPU is optional (PIN-SLAM only).
 
 ```shell
 mkdir -p ~/hdmapping-benchmark
 cd ~/hdmapping-benchmark
 git clone https://github.com/MapsHD/benchmark-HDMapping-Orchestration.git
 cd benchmark-HDMapping-Orchestration
-git checkout Oxford-Spires
+git checkout KITTI-canonical
 find . -name '*.sh' -exec chmod +x {} +
 export ONLY_ALGOS="fast-lio pv-lio"   # IDs from algorithms.conf; unset = all
 ```
@@ -101,21 +119,94 @@ cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
 
 Step 1 is skipped when its outputs exist. **Steps 7 and 8 replace existing
 results**; add `--no-force` to keep them. For another core sequence (only those
-have ground truth), move the previous results out of the data folder and run
-`OXFORD_SPIRES_SEQUENCE=<sequence> ./start_benchmark.sh`.
+have ground truth), see [Running another sequence](#running-another-sequence).
 
 **Do not use `clean.sh` on this branch**: it is written for the Bunker layout
 and stops because `data/reg-1.bag` is missing.
+
+# KITTI
+
+Same pipeline, steps 1-6 only (KITTI has no TLS map, so no steps 7-8). Step 1 downloads the ready-made ROS1
+bag and ground truth of [kitti_to_ros](https://huggingface.co/datasets/kubchud/kitti_to_ros) and the KITTI
+calibration by itself (`prepare_data_step1/kitti/prepare.sh`), writes `<data>/canonical_sensor` = `hdl64`, and
+fits the ground truth's time offset to the IMU.
+
+Sequences: `00 01 02 04 05 06 07 08 09 10` (03 has no ready-made bag). Default `07`.
+
+The whole run, in a terminal on the desktop:
+
+```shell
+tmux new -s kitti
+# inside tmux:
+cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
+DATASET=kitti KITTI_SEQUENCE=07 ./start_benchmark.sh 2>&1 | tee ~/hdmapping-benchmark/kitti-07-run.log
+```
+
+Detach with `Ctrl-b d`, come back with `tmux attach -t kitti`. Add algorithm IDs at the end for a subset, e.g.
+`... ./start_benchmark.sh fast-lio pv-lio`. To run `validate.sh` by hand, give it the same variables:
+`DATASET=kitti KITTI_SEQUENCE=07 ./validate.sh`.
+
+**Check, in this order:**
+
+1. Step 1 prints `ground truth: ... poses; time 0 = first scan ... + +0.481 s (gyro z vs ground-truth yaw rate:
+   rms 0.0015 rad/s ...)` (07; 05 gives `+0.376 s`, rms 0.0044). It stops with an error if the fit is bad.
+2. `Validation summary: passed=15 failed=0`.
+3. Step 3 prints `=== Canonical bag sensor: hdl64 ===`.
+4. At the end: `=== Steps 7-8 skipped: KITTI has no TLS map ===` and `=== DONE ===`. The results are in
+   `~/hdmapping-benchmark/data/tum/` (`ape_table_github.md`, `rpe_table_github.md`, `overlap_results.md`,
+   plots). `=== DONE ===` is also printed after each algorithm in Step 3; only the last one counts.
+
+Notes:
+
+- Every algorithm runs with its Oxford Spires (QT64) defaults, except hdmapping-lio (HDMapping preset 3, first
+  chunk kept; `sensor_overrides.conf`). Scores are therefore not tuned for KITTI.
+- APE is aligned with Umeyama (SE(3)). An algorithm whose trajectory never moves is aligned at the first pose
+  instead and marked `*` in the table.
+- Compare APE only between algorithms that cover the whole drive: some stop early (see the run notes of the
+  published results). Count the poses with `wc -l data/tum/output_hdmapping-*_trajectory_tum.txt`.
+
+# Running another sequence
+
+Step 1 keeps whatever it finds in the data folder, including `ground_truth.tum` and `HDMappingGroundTruth/`.
+**Never start a second sequence or dataset in a data folder that holds another one**: it would be scored against
+the old ground truth. Move the whole folder away first (same disk, so it is instant):
+
+```shell
+mv ~/hdmapping-benchmark/data ~/hdmapping-benchmark-kitti-07-$(date +%F)
+```
+
+The downloads are in `data/download`; move them back into a new `~/hdmapping-benchmark/data/download` to skip
+downloading again, or leave them.
+
+# Reproducing a published run
+
+Each run in [benchmark_results](https://github.com/MapsHD/benchmark_results) has a `meta.json` with
+`orchestration_commit` and, in `source`, the commands and the commits of the algorithms that are not taken
+from their `hdmapping-benchmark-canonical` branch. To rerun e.g. `results/kitti-07/2026-12-02`:
+
+```shell
+cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
+git checkout 0dabb49            # orchestration_commit from meta.json
+tmux new -s kitti
+# inside tmux:
+DATASET=kitti KITTI_SEQUENCE=07 ./start_benchmark.sh 2>&1 | tee ~/hdmapping-benchmark/kitti-07-run.log
+```
+
+Step 2 always takes the newest commit of each algorithm's branch, so an algorithm changed since the run may
+score differently. Algorithms run in real time against the bag's playback, so results can vary a little
+between runs on the same commits, and a lot for algorithms that are close to diverging.
 
 # Options
 
 | Option | Where | Default |
 |---|---|---|
 | `algo ...` / `ONLY_ALGOS` | `start_benchmark.sh` / Steps 2, 3, 4, 7, 8 | all |
+| `DATASET` (`oxford` \| `kitti`) | `start_benchmark.sh`, `validate.sh` | `oxford` |
+| `KITTI_SEQUENCE` | `start_benchmark.sh`, `validate.sh` with `DATASET=kitti` | `07` |
 | `OXFORD_SPIRES_SEQUENCE` | `start_benchmark.sh`, Step 1 | `2024-03-12-keble-college-02` |
 | `OXFORD_SPIRES_DOWNLOAD_DIR` | `start_benchmark.sh`, Step 1 | `data/download` |
 | `ALGO_BRANCH` | `start_benchmark.sh` | `hdmapping-benchmark-canonical` |
-| `CANONICAL_SENSOR` (`qt64` \| `mid360`) | Step 3, see [Canonical bag sensor](#canonical-bag-sensor) | `<data dir>/canonical_sensor`, else `qt64` |
+| `CANONICAL_SENSOR` (`qt64` \| `mid360` \| `hdl64`) | Step 3, see [Canonical bag sensor](#canonical-bag-sensor) | `<data dir>/canonical_sensor`, else `qt64` |
 | `--bucket-size M` | Step 7 | `0.05` |
 | `--voxel-size M` (`0` = off) | Step 8 | `0.05` |
 | `--threshold M` | Step 8 precision/recall | `0.05` |
@@ -133,8 +224,9 @@ scripts print their options with `--help`.
 ## Canonical bag sensor
 
 The canonical bag has the same topics and fields for every dataset, but the lidar behind it differs:
-`qt64` (Hesai QT64, Oxford Spires: 64 rings, 104° vertical FOV, IMU 400 Hz) or `mid360` (Livox Mid-360,
-HUMANOID-LIO: non-repetitive scan, `ring` always 0, about −7..52° vertical FOV, IMU 200 Hz). The algorithms'
+`qt64` (Hesai QT64, Oxford Spires: 64 rings, 104° vertical FOV, IMU 400 Hz), `mid360` (Livox Mid-360,
+HUMANOID-LIO: non-repetitive scan, `ring` always 0, about −7..52° vertical FOV, IMU 200 Hz) or `hdl64`
+(Velodyne HDL-64E, KITTI: about −24.9..+2° vertical FOV, IMU 100 Hz; written by the KITTI Step 1). The algorithms'
 canonical branches default to `qt64`. Some need other settings for `mid360`; those are listed per algorithm
 in `sensor_overrides.conf`, and Step 3 passes them to that algorithm's run script only.
 
@@ -261,6 +353,12 @@ in its Dockerfile, with a guard that fails the build if the patched line changes
     the newest, so it skips most of the ~60k-point canonical scans. Patching both gave APE 0.073 m in a test,
     but changes the algorithm, so the benchmark keeps fr-lio as published.
 - **IMU lever arm:** see "Canonical bag". The accelerations are not transferred to the lidar origin.
+- **A stuck algorithm stops the run.** Step 3 has no time limit per algorithm. If the log shows no progress for
+  30 minutes and `docker stats` shows the container near 0% CPU, stop that container (`docker ps`, then
+  `docker stop <name>`); Step 3 goes on with the next algorithm and the stopped one has no result. Seen once:
+  pelorus on KITTI 05 hung at 54% of the scans.
+- **pv-lio gives no result on KITTI** (07 and 05; on 07 the log shows `Empty PointCloud2 message!` and the
+  recording is 1.2 MB). Not investigated.
 - **Faster-LIO is worse on the canonical bag than on the Livox route** (keble-college-02: APE 0.103 m and map
   F-score 0.367, against 0.064 m and 0.552). Its canonical config is its upstream `velodyne.yaml` with only the
   sensor description changed, and everything else in that file was tuned for NCLT. A suspect was
@@ -340,7 +438,8 @@ in its Dockerfile, with a guard that fails the build if the patched line changes
   Livox route: no trajectory): it rejects a scan more than 1 s after the last accepted one
   (`rko_lio/core/lio.cpp:465`) and never resets that reference time, so after one late scan in real-time
   playback it drops every later scan. Reproduced in a second run. Fix options: a guarded patch resetting the
-  reference on such a gap, or slower playback.
+  reference on such a gap, or slower playback. On KITTI 07 (2026-12-02) it kept only 41 poses over the first
+  4 s, probably for the same reason (not checked).
 
 # More info
 Our paper about benchmark

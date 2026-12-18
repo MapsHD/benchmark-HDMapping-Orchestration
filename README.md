@@ -547,8 +547,35 @@ HDMapping's `laz_to_ply` converts the inputs to binary PLY. Evaluation uses
 **0.05 m voxel downsampling of both algorithm and FARO clouds by default**,
 controlled by `--voxel-size METERS`. Open3D replaces each occupied voxel's points
 with their centroid. Use `--voxel-size 0` to evaluate full clouds.
-There is no cropping or additional alignment.
-Step 7 and FARO must use the same coordinate frame.
+There is no cropping. By default Step 7 and FARO must use the same coordinate frame.
+
+#### Aligning to the ground-truth TUM frame (`--gt-tum`, `--runs-tum`)
+
+In HDMAPPING-CAVE-DATASET-1, Step 7 registers to the ground-truth session
+`HDMappingGroundTruth/lio_result_0`, whose poses start at the origin, while FARO and the
+ground-truth TUM trajectory are in another frame (about 147° of yaw away). Without alignment every
+cloud lands tens of meters from FARO and all scores are meaningless. With
+
+```shell
+run_evaluation_step8.sh --gt-tum ~/hdmapping-benchmark/data/tum/ground_truth.tum \
+    --runs-tum ~/hdmapping-benchmark/data/tum
+```
+
+Step 8 moves each registered cloud into the ground-truth TUM frame before evaluating it:
+
+1. The run's trajectory `output_hdmapping-<output>_trajectory_tum.txt` (Step 4) is paired row by row
+   with Step 7's `sanity_check_src.txt`, the same trajectory after registration. Step 8 checks that the
+   two differ only by a rigid transform.
+2. Those poses, with the run's timestamps, are fitted rigidly to the ground-truth TUM, matching
+   poses within 0.01 s (as `evo_ape`).
+3. The fitted transform is applied to the converted cloud; the reference and the Step 7 files are
+   not changed.
+
+The transform and fit (matched poses, trajectory RMSE) are saved in
+`step8_evaluation/<algorithm>/alignment.json` and in `metrics.json`. A map whose trajectory files are
+missing or do not match fails with a clear message. `start_benchmark.sh` passes these options on this
+branch (`--no-tum-alignment` turns them off). Saved results evaluated with and without alignment are
+not merged together.
 
 #### Prerequisites
 

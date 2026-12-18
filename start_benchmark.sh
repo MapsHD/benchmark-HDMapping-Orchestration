@@ -15,6 +15,8 @@ usage() {
     echo "Use --threshold METERS for Step 8's precision/recall agreement (default: 0.05 m; > 0)."
     echo "These settings are independent and validated before any stage runs."
     echo "Use --jobs N for simultaneous Step 8 evaluations (default: 1; positive integer)."
+    echo "On this dataset Step 8 aligns each registered cloud to the ground-truth TUM frame (FARO frame)"
+    echo "by its run's trajectory; --no-tum-alignment turns that off."
     echo "Step 8 shows per-worker progress and merges reports after all workers finish."
     echo "Step 9 renders FARO and the Step 8 evaluated clouds into comparison images."
     echo "Steps 7, 8 and 9 permanently replace selected results by default."
@@ -28,6 +30,9 @@ VOXEL_SIZE=0.05
 THRESHOLD=0.05
 JOBS=1
 OVERWRITE_ARGS=()
+# HDMAPPING-CAVE-DATASET-1: Step 7 registers to a ground-truth session that is not in the FARO frame,
+# so Step 8 aligns each cloud to the ground-truth TUM (FARO frame) first.
+TUM_ALIGNMENT=true
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
@@ -56,6 +61,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --no-force)
             OVERWRITE_ARGS=("$1")
+            shift
+            ;;
+        --no-tum-alignment)
+            TUM_ALIGNMENT=false
             shift
             ;;
         -*)
@@ -229,11 +238,16 @@ bash "$REPO_DIR/registration_step7/run_registration_step7.sh" \
 sleep 5
 
 echo "=== Step 8: point_cloud_evaluation_step8 ==="
+ALIGN_ARGS=()
+if [[ "$TUM_ALIGNMENT" == true ]]; then
+    ALIGN_ARGS=(--gt-tum "$DATA_DIR/tum/ground_truth.tum" --runs-tum "$DATA_DIR/tum")
+fi
 bash "$REPO_DIR/point_cloud_evaluation_step8/run_evaluation_step8.sh" \
     --data-dir "$DATA_DIR" \
     --voxel-size "$VOXEL_SIZE" \
     --threshold "$THRESHOLD" \
     --jobs "$JOBS" \
+    "${ALIGN_ARGS[@]}" \
     "${OVERWRITE_ARGS[@]}"
 
 sleep 5

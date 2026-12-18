@@ -15,10 +15,13 @@ VOXEL_SIZE=0.05
 THRESHOLD=0.05
 JOBS=1
 TIMEOUT=1800
+GT_TUM=""
+RUNS_TUM=""
 
 usage() {
     echo "Usage: $0 [--data-dir DIRECTORY] [--registration-dir DIRECTORY] [--output-dir DIRECTORY]"
     echo "          [--voxel-size METERS] [--threshold METERS] [--jobs N] [--timeout SECONDS] [--no-force] [--merge-only]"
+    echo "          [--gt-tum FILE --runs-tum DIRECTORY]"
     echo
     echo "Step 8: compare Step 7 registered clouds against the FARO ground-truth LAZ."
     echo "Input defaults to \$HOME/hdmapping-benchmark/data."
@@ -38,6 +41,10 @@ usage() {
     echo "Use --merge-only to rebuild summaries from saved results without evaluating clouds."
     echo "Selected eligible maps' result folders are permanently replaced by default, except in --merge-only mode."
     echo "Use --no-force to preserve existing evaluation folders."
+    echo "Use --gt-tum FILE --runs-tum DIRECTORY when Step 7's frame is not the FARO frame: each registered cloud"
+    echo "is moved into the ground-truth TUM frame by a rigid fit of its run's trajectory (from DIRECTORY,"
+    echo "output_hdmapping-<output>_trajectory_tum.txt, paired with Step 7's sanity_check_src.txt) to FILE,"
+    echo "matched by timestamp. The transform and fit are saved in <output>/<algorithm>/alignment.json."
     echo "Step 7 results marked registered, or validated completed existing registrations, are eligible."
     echo "Unregistered algorithms are skipped, not counted as evaluation failures."
 }
@@ -94,6 +101,17 @@ while [[ $# -gt 0 ]]; do
         --no-force)
             FORCE=false
             shift
+            ;;
+        --gt-tum|--runs-tum)
+            if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
+                echo "ERROR: $1 requires a path" >&2
+                exit 1
+            fi
+            case "$1" in
+                --gt-tum) GT_TUM="$2" ;;
+                --runs-tum) RUNS_TUM="$2" ;;
+            esac
+            shift 2
             ;;
         *)
             echo "ERROR: unknown argument: $1" >&2
@@ -196,6 +214,20 @@ else
 fi
 EVALUATION_ARGS=(--voxel-size "$VOXEL_SIZE" --threshold "$THRESHOLD" --jobs "$JOBS" --timeout "$TIMEOUT")
 DOCKER_ARGS=(--rm --init --sig-proxy=true)
+if [[ -n "$GT_TUM" || -n "$RUNS_TUM" ]]; then
+    if [[ ! -f "$GT_TUM" || ! -d "$RUNS_TUM" ]]; then
+        echo "ERROR: --gt-tum FILE and --runs-tum DIRECTORY must be given together and exist" >&2
+        exit 1
+    fi
+    GT_TUM="$(readlink -f "$GT_TUM")"
+    RUNS_TUM="$(readlink -f "$RUNS_TUM")"
+    echo "Aligning registered clouds to $GT_TUM using the run trajectories in $RUNS_TUM"
+    DOCKER_ARGS+=(
+        --mount "type=bind,source=$GT_TUM,target=/tum/ground_truth.tum,readonly"
+        --mount "type=bind,source=$RUNS_TUM,target=/tum/runs,readonly"
+    )
+    EVALUATION_ARGS+=(--gt-tum /tum/ground_truth.tum --runs-tum /tum/runs)
+fi
 if [[ "$FORCE" == true ]]; then
     echo "WARNING: selected eligible evaluation results will be permanently replaced (default; use --no-force to preserve them)."
 else

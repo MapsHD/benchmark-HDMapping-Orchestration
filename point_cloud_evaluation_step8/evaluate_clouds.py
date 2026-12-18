@@ -28,6 +28,10 @@ from validate_registration import nonnegative_distance, positive_distance, valid
 THRESHOLD_M = 0.05
 VOXEL_SIZE_M = 0.05
 TIMEOUT_S = 1800
+# --gt-tum/--runs-tum: align each registered cloud to the ground-truth TUM frame before evaluation.
+TUM_MATCH_S = 0.01           # timestamp tolerance when matching a run's poses to ground truth (as evo)
+TUM_MIN_MATCHES = 10
+TUM_BRIDGE_TOLERANCE_M = 0.05  # a run's TUM and Step 7's sanity_check_src.txt must differ only rigidly
 EVALUATION_BACKEND = "pointcloud_metrics_cli"
 UPSTREAM_METRIC_MAP = {
     "chamfer_distance_m": "chamfer_distance",
@@ -372,6 +376,161 @@ def reference_provenance(source: Path) -> ReferenceProvenance:
     return {"source_laz": str(source), "sha256": sha256(source), "points": laz_point_count(source)}
 
 
+# Output folder name (algorithms.conf "output" column) of each selected algorithm.
+ALGORITHM_OUTPUTS: dict[str, str] = {}
+
+
+@dataclass(frozen=True)
+class TumAlignment:
+    ground_truth: Path
+    runs: Path
+
+
+# Set from --gt-tum/--runs-tum in main(); None keeps the registered clouds as Step 7 wrote them.
+TUM_ALIGNMENT: TumAlignment | None = None
+_TUM_CACHE: dict[Path, object] = {}
+_TUM_CACHE_LOCK = Lock()
+
+
+def load_tum(path: Path):
+    """Read a TUM trajectory (timestamp x y z qx qy qz qw) sorted by timestamp; cached per path."""
+    import numpy as np
+
+    with _TUM_CACHE_LOCK:
+        if path not in _TUM_CACHE:
+            table = np.loadtxt(path, comments="#", ndmin=2)
+            if table.shape[1] < 4 or len(table) == 0:
+                raise ValueError(f"not a TUM trajectory: {path}")
+            _TUM_CACHE[path] = table[np.argsort(table[:, 0], kind="stable")]
+        return _TUM_CACHE[path]
+
+
+def rigid_fit(source, target):
+    """Least-squares rigid transform (no scale) mapping source points onto target points."""
+    import numpy as np
+
+    source_mean, target_mean = source.mean(axis=0), target.mean(axis=0)
+    u, _, vt = np.linalg.svd((source - source_mean).T @ (target - target_mean))
+    d = np.eye(3)
+    d[2, 2] = np.sign(np.linalg.det(vt.T @ u.T))
+    rotation = vt.T @ d @ u.T
+    transform = np.eye(4)
+    transform[:3, :3] = rotation
+    transform[:3, 3] = target_mean - rotation @ source_mean
+    return transform
+
+
+def apply_transform(points, transform):
+    return points @ transform[:3, :3].T + transform[:3, 3]
+
+
+def tum_alignment(algo: str, registration_folder: Path) -> dict[str, object]:
+    """Rigid transform moving a registered cloud into the ground-truth TUM frame.
+
+    Step 7 writes the run's trajectory after registration (sanity_check_src.txt: x y z, one row per
+    pose of the run's TUM). Pairing those rows with the run TUM's timestamps gives the run's poses in
+    the registered cloud's frame; they are fitted to the ground-truth TUM by timestamp.
+    """
+    import numpy as np
+
+    assert TUM_ALIGNMENT is not None
+    output = ALGORITHM_OUTPUTS.get(algo)
+    if not output:
+        raise ValueError(f"{algo} has no configured output folder for its TUM trajectory")
+    run_tum = TUM_ALIGNMENT.runs / f"output_hdmapping-{output}_trajectory_tum.txt"
+    bridge = registration_folder / "sanity_check_src.txt"
+    for path in (run_tum, bridge):
+        if not path.is_file():
+            raise ValueError(f"TUM alignment needs {path}")
+    run = np.loadtxt(run_tum, comments="#", ndmin=2)
+    registered = np.loadtxt(bridge, ndmin=2)[:, :3]
+    if len(run) != len(registered):
+        raise ValueError(
+            f"{run_tum} has {len(run)} poses but {bridge} has {len(registered)}; they must describe the same run"
+        )
+    step7 = rigid_fit(run[:, 1:4], registered)
+    bridge_residual = np.linalg.norm(apply_transform(run[:, 1:4], step7) - registered, axis=1)
+    if bridge_residual.max() > TUM_BRIDGE_TOLERANCE_M:
+        raise ValueError(
+            f"{run_tum} and {bridge} differ by more than a rigid transform "
+            f"(max {bridge_residual.max():.3f} m); they do not describe the same run"
+        )
+    truth = load_tum(TUM_ALIGNMENT.ground_truth)
+    stamps = run[:, 0]
+    index = np.clip(np.searchsorted(truth[:, 0], stamps), 1, len(truth) - 1)
+    index = np.where(np.abs(truth[index - 1, 0] - stamps) < np.abs(truth[index, 0] - stamps), index - 1, index)
+    matched = np.abs(truth[index, 0] - stamps) <= TUM_MATCH_S
+    if matched.sum() < TUM_MIN_MATCHES:
+        raise ValueError(
+            f"only {int(matched.sum())} poses of {run_tum} match {TUM_ALIGNMENT.ground_truth} "
+            f"within {TUM_MATCH_S} s"
+        )
+    transform = rigid_fit(registered[matched], truth[index[matched], 1:4])
+    error = np.linalg.norm(apply_transform(registered[matched], transform) - truth[index[matched], 1:4], axis=1)
+    return {
+        "ground_truth_tum": str(TUM_ALIGNMENT.ground_truth),
+        "run_tum": str(run_tum),
+        "registered_trajectory": str(bridge),
+        "registered_to_ground_truth": transform.tolist(),
+        "matched_poses": int(matched.sum()),
+        "run_poses": len(run),
+        "match_tolerance_s": TUM_MATCH_S,
+        "trajectory_rmse_m": float(np.sqrt(np.mean(error ** 2))),
+        "trajectory_max_m": float(error.max()),
+        "step7_bridge_max_m": float(bridge_residual.max()),
+    }
+
+
+PLY_TYPES = {
+    "char": "i1", "int8": "i1", "uchar": "u1", "uint8": "u1", "short": "i2", "int16": "i2",
+    "ushort": "u2", "uint16": "u2", "int": "i4", "int32": "i4", "uint": "u4", "uint32": "u4",
+    "float": "f4", "float32": "f4", "double": "f8", "float64": "f8",
+}
+
+
+def transform_ply(path: Path, transform) -> None:
+    """Apply a rigid 4x4 transform in place to x, y, z of a binary little-endian, vertex-only PLY."""
+    import numpy as np
+
+    fields: list[tuple[str, str]] = []
+    count = None
+    binary = False
+    with path.open("rb") as handle:
+        if handle.readline() != b"ply\n":
+            raise ValueError(f"invalid PLY signature: {path}")
+        while True:
+            line = handle.readline(4096)
+            if not line or handle.tell() > 65536:
+                raise ValueError(f"missing or oversized PLY header: {path}")
+            words = line.decode("ascii").split()
+            if words == ["format", "binary_little_endian", "1.0"]:
+                binary = True
+            elif words[:2] == ["element", "vertex"] and len(words) == 3:
+                count = int(words[2])
+            elif words[:1] == ["element"]:
+                raise ValueError(f"unsupported PLY element {' '.join(words[1:])!r}: {path}")
+            elif words[:1] == ["property"] and len(words) == 3 and words[1] in PLY_TYPES:
+                fields.append((words[2], "<" + PLY_TYPES[words[1]]))
+            elif words[:1] == ["property"]:
+                raise ValueError(f"unsupported PLY property {' '.join(words[1:])!r}: {path}")
+            elif words == ["end_header"]:
+                offset = handle.tell()
+                break
+    if not binary or not count or not {"x", "y", "z"} <= {name for name, _ in fields}:
+        raise ValueError(f"expected a binary little-endian PLY with x, y, z vertices: {path}")
+    vertices = np.memmap(path, dtype=np.dtype(fields), mode="r+", offset=offset, shape=(count,))
+    m = np.asarray(transform, dtype=np.float64)
+    chunk = 5_000_000
+    for start in range(0, count, chunk):
+        part = vertices[start:start + chunk]
+        xyz = np.stack([part["x"], part["y"], part["z"]], axis=1).astype(np.float64)
+        moved = apply_transform(xyz, m)
+        for axis, name in enumerate("xyz"):
+            part[name] = moved[:, axis].astype(vertices.dtype[name])
+    vertices.flush()
+    del vertices
+
+
 def selected_algorithms() -> list[str]:
     result = subprocess.run(
         [
@@ -396,6 +555,7 @@ def selected_algorithms() -> list[str]:
         if not algo or algo in (".", "..", "reference", ".evaluation.lock") or Path(algo).name != algo or algo in algorithms:
             raise ValueError(f"invalid or duplicate algorithm ID: {algo}")
         algorithms.append(algo)
+        ALGORITHM_OUTPUTS[algo] = fields[2]
     if not algorithms:
         raise ValueError("no algorithms selected")
     return algorithms
@@ -620,6 +780,17 @@ def evaluate_one(
         with timed_phase(f"{algo}: hashing registered LAZ", log, worker=worker, stage=1):
             fingerprint = sha256(source, worker.control)
         expected = convert_laz(source, folder / "registered.ply", log, worker.control, worker=worker)
+        alignment = None
+        if TUM_ALIGNMENT is not None:
+            with timed_phase(f"{algo}: aligning to the ground-truth TUM frame", log, worker=worker, stage=2):
+                alignment = tum_alignment(algo, source.parent)
+                write_json(folder / "alignment.json", alignment)
+                worker.control.check_cancelled()
+                transform_ply(folder / "registered.ply", alignment["registered_to_ground_truth"])
+            progress(
+                f"{algo}: aligned by TUM fit of {alignment['matched_poses']} poses, "
+                f"trajectory RMSE {alignment['trajectory_rmse_m']:.3f} m", log, worker=worker, stage=2,
+            )
         metrics, algorithm_points, evaluated_reference_points = run_upstream_evaluation(
             algo, folder / "registered.ply", reference_ply, folder,
             expected, reference_points, log, worker, voxel_size=voxel_size, threshold=threshold,
@@ -638,6 +809,7 @@ def evaluate_one(
         "additional_downsampling": voxel_size > 0,
         "registered_laz_sha256": fingerprint,
         "reference_sha256": reference_sha256,
+        "tum_alignment": alignment,
         "metrics": metrics,
     }
     with (folder / "evaluation.log").open("a") as log:
@@ -726,6 +898,11 @@ def read_saved_result(
         raise ValueError(f"saved result has different inputs or settings: {path}")
     if document.get("reference_sha256", provenance["sha256"]) != provenance["sha256"]:
         raise ValueError(f"FARO reference has changed since evaluation: {path}")
+    if path == metrics_path and (document.get("tum_alignment") is not None) != (TUM_ALIGNMENT is not None):
+        raise ValueError(
+            f"saved result was evaluated {'with' if document.get('tum_alignment') else 'without'} "
+            f"TUM alignment, unlike this run: {path}"
+        )
     if path == failure_path:
         if document.get("status") != "failed" or not isinstance(document.get("message"), str) or not document["message"]:
             raise ValueError(f"invalid failure record: {path}")
@@ -990,12 +1167,29 @@ def main() -> int:
         help=f"per-map time limit in seconds; an exceeded map is stopped and recorded as failed "
              f"(default: {TIMEOUT_S}; 0 disables the limit)",
     )
+    parser.add_argument(
+        "--gt-tum", type=Path,
+        help="ground-truth TUM trajectory in the FARO frame; with --runs-tum, each registered cloud is "
+             "aligned to it by its run's trajectory before evaluation",
+    )
+    parser.add_argument(
+        "--runs-tum", type=Path,
+        help="folder with the runs' TUM trajectories (output_hdmapping-<output>_trajectory_tum.txt, as Step 4 writes)",
+    )
     parser.add_argument("--merge-only", action="store_true", help="rebuild summaries without replacing per-map results")
     parser.add_argument(
         "--no-force", dest="force", action="store_false",
         help="preserve existing evaluation folders instead of replacing them",
     )
     args = parser.parse_args()
+    if (args.gt_tum is None) != (args.runs_tum is None):
+        parser.error("--gt-tum and --runs-tum must be given together")
+    if args.gt_tum is not None:
+        global TUM_ALIGNMENT
+        if not args.gt_tum.is_file() or not args.runs_tum.is_dir():
+            parser.error(f"missing --gt-tum file or --runs-tum folder: {args.gt_tum}, {args.runs_tum}")
+        TUM_ALIGNMENT = TumAlignment(args.gt_tum.resolve(), args.runs_tum.resolve())
+        progress(f"Registered clouds are aligned to {TUM_ALIGNMENT.ground_truth} by the trajectories in {TUM_ALIGNMENT.runs}")
     args.force = args.force and not args.merge_only
     progress(f"Step 8 {'merge' if args.merge_only else f'evaluation (jobs={args.jobs})'} started")
     data = args.data_dir.resolve(strict=True)

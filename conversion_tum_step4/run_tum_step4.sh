@@ -30,7 +30,8 @@ mkdir -p "$BACKUP_DIR"
 echo "Backup folder: $BACKUP_DIR"
 
 # Back up every algorithm's output folder (missing ones are simply skipped).
-for alg in $(algo_ids); do
+# SKIP_BACKUP=1 skips this (the copy doubles the disk use of all Step 3 outputs).
+for alg in $( [ "${SKIP_BACKUP:-0}" = 1 ] || algo_ids ); do
     src="$DATA_DIR/$alg"
     dst="$BACKUP_DIR/${alg}_backup"
 

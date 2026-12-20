@@ -211,6 +211,8 @@ Do it one algorithm at a time:
    `canonical-ros2` (ROS2 bag). HDMapping-LIO's input, `hdmapping` (the session), is already produced
    here and is the same for every dataset, so step 2 checks out that repo's `Bunker-DVI-Dataset-reg-1` branch
    (`BRANCH_OVERRIDE` in `clone_github_repositories_step2.sh`) until it has a `hdmapping-benchmark-canonical` branch.
+   HDMapping-LIO lite (`hdmapping-lio-lite`, [hdmapping-lio-lite](https://github.com/michalpelka/hdmapping-lio-lite)) reads
+   the same session and is checked out the same way.
 5. Run `./start_benchmark.sh <algo>`.
 
 Step 2 skips repos without that branch on GitHub, and step 3 skips algorithms whose input is still a

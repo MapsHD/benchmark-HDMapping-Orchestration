@@ -49,6 +49,8 @@ declare -A NO_BRANCH=()
 # the Bunker branch until the repo has a hdmapping-benchmark-canonical branch.
 declare -A BRANCH_OVERRIDE=(
   [benchmark-HDMapping_LIO-to-HDMapping]="Bunker-DVI-Dataset-reg-1"
+  # Same input as HDMapping-LIO (the session); one branch for every dataset.
+  [benchmark-HDMapping_LIO_lite-to-HDMapping]="Bunker-DVI-Dataset-reg-1"
 )
 
 clone_repo() {

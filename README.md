@@ -3,7 +3,7 @@
 # branch HUMANOID-LIO-DATASET
 
 ### dataset source:
-https://zenodo.org/records/21318128
+[https://zenodo.org/records/21318128](https://zenodo.org/records/25446446)
 
 ![calibration-room](dataset_photos/calibration-room.jpeg)
 ![flat-room](dataset_photos/flat-room.jpeg)

@@ -25,9 +25,9 @@ You should see following data structure for calibration-room data collection:
 ├── trial-1
 │   ├──HDMapping_GroundTruth
 │   │   ├──all_tum_files
-│   │   │   ├──calibration-room_trial-1_trajectory_uncertainty_montecarlo.txt (file with estimated uncertainty 'montecarlo method')
+│   │   │   ├──calibration-room_trial-1_trajectory_uncertainty_montecarlo.txt (estimated uncertainty 'montecarlo method')
 │   │   │   ├──lio_result_0_trajectory_tum.txt (trajectory in TUM format)
-│   │   │   └──trajectory_uncertainty.txt (file with estimated uncertainty 'from Hessian method')
+│   │   │   └──trajectory_uncertainty.txt (estimated uncertainty 'from Hessian method')
 │   │   └──lio_result_0 (mobile mapping ground truth as session for 'multi_view_tls_registration_step_2' tool)
 │   │       ├──all.laz (ground truth point cloud)
 │   │       ├── ...

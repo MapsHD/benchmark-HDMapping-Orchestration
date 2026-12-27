@@ -166,5 +166,5 @@ You should expect following results
 ```
 
 ## Plot of trajectories from file ~/hdmapping-benchmark/data/tum/image.png
-![plot](plots/image-HUMANOID-LIO-DATASET.png)
+![plot](plots/trajectories.png)
 

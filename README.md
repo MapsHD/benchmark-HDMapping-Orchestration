@@ -10,3 +10,6 @@
 ![top_view_trajectory_hand_held](dataset_photos/top_view_trajectory_hand_held.png)
 ![top_view_trajectory_shoulder](dataset_photos/top_view_trajectory_shoulder.png)
 ![top_view_trajectory_k9](dataset_photos/top_view_trajectory_k9.png)
+
+# Step 1 (download data)
+Download first trial [https://zenodo.org/records/21318128/files/calibration-room.7z?download=1](https://zenodo.org/records/25695095/files/hand_held.7z?download=1) (You can do similar step for all other trials) 

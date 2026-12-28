@@ -168,7 +168,18 @@ cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
 ./start_benchmark.sh sr-lio pv-lio
 ```
 
-Positional IDs restrict Steps 2, 3, 4, 7, 8 and 9. Without positional IDs, all
+### Run loop-closing algorithms only
+
+```shell
+cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
+./start_benchmark.sh --loop-closure-only
+```
+
+This selects every algorithm with `yes` in the `loop_closure_supported` column of
+[algorithms.conf](algorithms.conf). It cannot be combined with positional IDs and
+takes precedence over `ONLY_ALGOS`.
+
+Positional IDs and `--loop-closure-only` restrict Steps 2, 3, 4, 7, 8 and 9. Without either, all
 algorithms are selected unless `ONLY_ALGOS` is already set. Step 9 then compares
 only the selected algorithms with FARO.
 
@@ -181,6 +192,7 @@ only the selected algorithms with FARO.
 | `--threshold METERS` | Step 8 precision/recall agreement threshold | `0.05 m` |
 | `--jobs N` | Simultaneous Step 8 algorithm evaluations | `1` |
 | `--no-force` | Preserve existing Step 7/8/9 results instead of replacing them | Off |
+| `--loop-closure-only` | Select only algorithms with `loop_closure_supported` = `yes` | Off |
 | `algo ...` | Selected algorithm IDs | All, or `ONLY_ALGOS` if set |
 | `ONLY_ALGOS` | Environment-based algorithm selection when no IDs are passed | Unset |
 | `HDMAPPING_BUILD_JOBS` | Step 7/8/9 image compilation parallelism | `2` |
@@ -1249,6 +1261,7 @@ and cannot differ between steps.
 | `id` | Short name: the `data/<id>` folder, run script and, lowercased, Docker image tag |
 | `output` | Session output folder without the `output_hdmapping-` prefix; empty means no automated output |
 | `input` | `raw` (ROS1 bag), `pc` (aggregated bag), `ros2`, `ros2-lidar` or `hdmapping` (Mandeye data) |
+| `loop_closure_supported` | `yes` or `no`; `yes` is selected by `start_benchmark.sh --loop-closure-only` |
 
 The ID is case-sensitive; Docker image tags use lowercase. The algorithm's output
 name may differ from its ID. Run-script names are

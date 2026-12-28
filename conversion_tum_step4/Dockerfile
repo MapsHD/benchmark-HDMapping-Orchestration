@@ -48,8 +48,15 @@ RUN wget https://github.com/Kitware/CMake/releases/download/v4.0.0/cmake-4.0.0-l
 
 WORKDIR /workspace
 
+# Last HDMapping commit with pybind support. Later versions ignore
+# BUILD_WITH_PYBIND and no longer contain the Python bindings save_to_tum.py needs.
+ARG HDMAPPING_COMMIT=54cdb656fd21bb64d827f8b1c29df87ec036d07e
+
 RUN git config --global http.version HTTP/1.1 && \
-git clone https://github.com/MapsHD/HDMapping.git --recursive
+    git clone https://github.com/MapsHD/HDMapping.git && \
+    cd HDMapping && \
+    git checkout "$HDMAPPING_COMMIT" && \
+    git submodule update --init --recursive
 
 WORKDIR /workspace/HDMapping
 

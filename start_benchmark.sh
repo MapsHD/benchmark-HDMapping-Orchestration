@@ -5,7 +5,7 @@ set -e
 usage() {
     echo "Usage: $0 [--bucket-size METERS] [--voxel-size METERS] [--threshold METERS] [--jobs N] [--no-force] [--loop-closure-only | algo ...]"
     echo
-    echo "Runs the whole benchmark pipeline (steps 1-9)."
+    echo "Runs the whole benchmark pipeline (steps 1-10)."
     echo "Checks workspace setup, dataset and prerequisite Docker images first."
     echo "Optionally pass algorithm ids (the 'id' column of algorithms.conf) to"
     echo "clone, build, run and evaluate only those, e.g.:"
@@ -19,7 +19,9 @@ usage() {
     echo "Use --jobs N for simultaneous Step 8 evaluations (default: 1; positive integer)."
     echo "Step 8 shows per-worker progress and merges reports after all workers finish."
     echo "Step 9 renders FARO and the Step 8 evaluated clouds into comparison images."
-    echo "Steps 7, 8 and 9 permanently replace selected results by default."
+    echo "Step 10 finds loops in the ground truth; it is skipped when no selected"
+    echo "algorithm supports loop closure."
+    echo "Steps 7, 8, 9 and 10 permanently replace selected results by default."
     echo "Use --no-force to preserve their existing results."
     echo "No algorithm ids = all algorithms. An unknown id aborts with the known list."
 }
@@ -117,7 +119,7 @@ if [[ $LOOP_CLOSURE_ONLY -eq 1 ]]; then
     fi
 fi
 
-# Optional algorithm subset, exported so steps 2, 3, 4, 7, 8 and 9 pick it up.
+# Optional algorithm subset, exported so steps 2, 3, 4, 7, 8, 9 and 10 pick it up.
 if [[ ${#ALGORITHMS[@]} -gt 0 ]]; then
     export ONLY_ALGOS="${ALGORITHMS[*]}"
     echo "=== Restricting the benchmark to: $ONLY_ALGOS ==="
@@ -260,6 +262,13 @@ sleep 5
 
 echo "=== Step 9: point_cloud_compare_step9 ==="
 bash "$REPO_DIR/point_cloud_compare_step9/run_compare_step9.sh" \
+    --data-dir "$DATA_DIR" \
+    "${OVERWRITE_ARGS[@]}"
+
+sleep 5
+
+echo "=== Step 10: loop_closure_inspection_step_10 ==="
+bash "$REPO_DIR/loop_closure_inspection_step_10/run_loop_closure_inspection_step_10.sh" \
     --data-dir "$DATA_DIR" \
     "${OVERWRITE_ARGS[@]}"
 

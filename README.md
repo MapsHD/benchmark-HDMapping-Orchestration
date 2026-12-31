@@ -116,6 +116,9 @@ chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/registration_st
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/point_cloud_evaluation_step8/run_evaluation_step8.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/point_cloud_compare_step9/run_compare_step9.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/point_cloud_compare_step9/compare_clouds.sh
+chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/opencl_lib.sh
+chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/loop_closure_inspection_step_10/run_loop_closure_inspection_step_10.sh
+chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/loop_closure_inspection_step_10/render_loops.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/utilities/hdmapping_export/run_hdmapping_export.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/utilities/hdmapping_export/export_sessions.sh
 ```
@@ -125,7 +128,7 @@ optional export utility.
 
 # 2. Run modes
 
-- [2.1 Full automation](#21-full-automation): run Steps 1-9 with one command.
+- [2.1 Full automation](#21-full-automation): run Steps 1-10 with one command.
 - [2.2 Step by step](#22-step-by-step): run individual stages in order.
 
 Both modes use the workspace prepared in Section 0. Algorithm selection uses the
@@ -134,10 +137,12 @@ the selection and print the known IDs.
 
 ## 2.1 Full automation
 
-[start_benchmark.sh](start_benchmark.sh) validates setup and runs Steps 1-9.
-Step 9 runs last and renders FARO and every cloud Step 8 evaluated into
+[start_benchmark.sh](start_benchmark.sh) validates setup and runs Steps 1-10.
+Step 9 renders FARO and every cloud Step 8 evaluated into
 comparison images; it has no settings of its own in the runner and uses
 `--opencl auto` (NVIDIA GPU, then Intel or AMD GPU, then CPU).
+Step 10 runs last, finds loops in the ground-truth trajectory and compares how each
+loop-closing algorithm recreates them. It is skipped when no selected algorithm supports loop closure.
 The [optional utilities](#3-optional-utilities) are not part of this pipeline.
 
 ### Run with defaults
@@ -168,7 +173,18 @@ cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
 ./start_benchmark.sh sr-lio pv-lio
 ```
 
-Positional IDs restrict Steps 2, 3, 4, 7, 8 and 9. Without positional IDs, all
+### Run loop-closing algorithms only
+
+```shell
+cd ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
+./start_benchmark.sh --loop-closure-only
+```
+
+This selects every algorithm with `yes` in the `loop_closure_supported` column of
+[algorithms.conf](algorithms.conf). It cannot be combined with positional IDs and
+takes precedence over `ONLY_ALGOS`.
+
+Positional IDs and `--loop-closure-only` restrict Steps 2, 3, 4, 7, 8, 9 and 10. Without either, all
 algorithms are selected unless `ONLY_ALGOS` is already set. Step 9 then compares
 only the selected algorithms with FARO.
 
@@ -180,10 +196,11 @@ only the selected algorithms with FARO.
 | `--voxel-size METERS` | Step 8 voxel filtering of both clouds; `0` disables it | `0.05 m` |
 | `--threshold METERS` | Step 8 precision/recall agreement threshold | `0.05 m` |
 | `--jobs N` | Simultaneous Step 8 algorithm evaluations | `1` |
-| `--no-force` | Preserve existing Step 7/8/9 results instead of replacing them | Off |
+| `--no-force` | Preserve existing Step 7/8/9/10 results instead of replacing them | Off |
+| `--loop-closure-only` | Select only algorithms with `loop_closure_supported` = `yes` | Off |
 | `algo ...` | Selected algorithm IDs | All, or `ONLY_ALGOS` if set |
 | `ONLY_ALGOS` | Environment-based algorithm selection when no IDs are passed | Unset |
-| `HDMAPPING_BUILD_JOBS` | Step 7/8/9 image compilation parallelism | `2` |
+| `HDMAPPING_BUILD_JOBS` | Step 7/8/9/10 image compilation parallelism | `2` |
 | `--help` | Show usage without running stages | Not set |
 
 The distance settings are independent. Bucket size and threshold must be finite
@@ -191,10 +208,10 @@ and positive; voxel size must be finite and nonnegative. Jobs must be a positive
 integer and affect Step 8 only. CLI settings are validated before any stage runs.
 
 The runner uses `~/hdmapping-benchmark/data` and the standard output directories;
-it does not expose path options. **Steps 7, 8 and 9 permanently replace selected
+it does not expose path options. **Steps 7, 8, 9 and 10 permanently replace selected
 results by default.** Use `--no-force` to preserve their existing results,
 or separate output directories with the individual runners to keep multiple runs.
-With `--no-force`, an existing Step 9 comparison makes Step 9 stop with an error.
+With `--no-force`, an existing Step 9 or Step 10 result makes that step stop with an error.
 See [Step 7](#step-7-register-algorithm-point-clouds-to-ground-truth),
 [Step 8](#step-8-evaluate-registered-point-clouds-against-faro)
 and [Step 9](#step-9-render-visual-comparison-against-faro).
@@ -208,7 +225,7 @@ on its own.
 
 Run the following stages in order. Each command block includes its working
 directory and can be copied independently after completing Sections 0 and 1.
-Steps 2, 3, 4, 7, 8 and 9 accept `ONLY_ALGOS`; Steps 5 and 6 process all matching
+Steps 2, 3, 4, 7, 8, 9 and 10 accept `ONLY_ALGOS`; Steps 5 and 6 process all matching
 trajectories already present in `data/tum`.
 
 ### Step 1 Prepare data
@@ -1134,6 +1151,121 @@ mounted read-only; outputs are owned by the invoking user. The output directory
 must not be the dataset or evaluation directory, an ancestor of either, or inside
 the evaluation directory.
 
+### Step 10 Inspect loop closures
+
+Finds loops in the ground-truth trajectory, draws them on a 3D plot and compares how
+each loop-closing algorithm recreates the point cloud of every loop. Requires the
+trajectories in `data/tum` from Step 4 and `HDMappingGroundTruth/lio_result_0`. The step is skipped when none of the
+selected algorithms has `loop_closure_supported` = `yes` in
+[algorithms.conf](algorithms.conf); only those algorithms are compared.
+
+#### Run with defaults
+
+```shell
+~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/loop_closure_inspection_step_10/run_loop_closure_inspection_step_10.sh
+```
+
+The plot is saved and, when a display is available, also opened in an interactive
+window at the end (drag to rotate, right-drag to zoom). The step, and so the full
+automation, waits until the window is closed. Set `DISPLAY=` to run without it.
+
+#### Loop definition
+
+A loop is a pair of poses at most `--radius` apart and at least `--min-time-gap`
+apart in time, where the robot went beyond the radius in between. The earlier pose
+is the source, the later one the target.
+
+A stretch driven back and forth contains many such pairs but yields one loop, at
+its limit: where the source first enters the stretch, which is where the target
+finally leaves it. The closest pair within `--limit-window` of that limit is
+reported. Stretches interrupted for less than `--merge-gap` count as one.
+
+#### Comparison
+
+1. For each loop, two sections are cut from the ground-truth session: the points
+   recorded within `--section-time` centred on the source and target timestamps, at
+   most `--cut-radius` from the respective pose. Each is voxel-filtered on its own.
+2. Both sections placed at their ground-truth poses form the reference cloud.
+3. The same sections placed at the algorithm's poses for these timestamps form its
+   cloud. Poses are interpolated between the two nearest ones, at most
+   `--max-pose-gap` apart.
+4. The two clouds are compared with the evaluator of
+   [Step 8](#step-8-evaluate-registered-point-clouds-against-faro).
+
+By default (`--alignment source`) each algorithm is moved so that its source pose
+matches the ground truth. Only the error between source and target counts then, not
+how well Step 4 aligned the whole trajectory. As a consequence the source section
+always matches exactly, so precision, recall and F-score never drop to 0. Even a
+completely wrong target leaves an F-score of about 0.45-0.7 here, depending on the
+loop. Compare algorithms within a loop, not
+F-scores between loops. `--alignment none` uses the Step 4 poses unchanged.
+
+Metrics are those of Step 8, with the ground-truth sections in place of FARO. Both
+clouds hold the same points in the same order, so RMSE is the true displacement of
+the points. The pose error is the translation and rotation error of the motion from
+source to target; it does not depend on alignment.
+
+Algorithms must publish poses in the sensor axes of the ground truth. LeGO-LOAM uses
+camera axes and is converted; add other exceptions to `BODY_AXES` in
+[compare_loops.py](loop_closure_inspection_step_10/compare_loops.py).
+
+An algorithm without a usable pose shows its status instead of metrics:
+
+| Status | Meaning |
+| --- | --- |
+| `no_pose` | The trajectory does not cover the source or target timestamp |
+| `missing_trajectory` | Step 4 exported no trajectory, or an empty one |
+| `invalid_trajectory` | The trajectory file has no valid poses |
+
+#### Visual comparison
+
+The clouds of each loop are rendered with the tool and image of
+[Step 9](#step-9-render-visual-comparison-against-faro), from the same 14 views and
+fitted to 99.5% of the ground-truth points. Source points are blue and target points red, so a
+loop that was not closed shows as walls doubled in the two colours. An algorithm whose
+target section lies far away shows only the blue source section.
+
+Compared with Step 9, renders are 4096 px and mosaics 8192 px along the longer side,
+and points are drawn 5 px wide because the clouds are voxel-filtered. The OpenCL device
+is chosen as described in [OpenCL device](#opencl-device).
+
+#### Result
+
+Written to `data/step10_loop_closure/`, replacing earlier results:
+
+- `ground_truth_loops.png`: path coloured by time, with source and target points and
+  a sphere of the loop radius around each loop
+- `ground_truth_loops.csv`: timestamps, positions, time gap and distance of each loop
+- `loop_comparison.md`: table with one row per loop and one column per algorithm
+- `loop_comparison.csv`: the same results, one line per loop and algorithm
+- `loop_clouds/loop_<n>/`: compared clouds, `ground_truth.ply` and `<algorithm-id>.ply`,
+  with the source section in blue and the target section in red
+- `loop_views/loop_<n>/`: `mosaic/<view>.png` with all clouds of the loop side by side,
+  `full/<label>_<view>.png` with each cloud on its own, and `render.log`
+
+#### Arguments and defaults
+
+| Argument or setting | Purpose | Default |
+| --- | --- | --- |
+| `--data-dir DIRECTORY` | Dataset directory | `~/hdmapping-benchmark/data` |
+| `--output-dir DIRECTORY` | Results | `<data-dir>/step10_loop_closure` |
+| `--radius METERS` | Maximum distance between source and target | `0.7` |
+| `--min-time-gap SECONDS` | Minimum time between source and target | `30` |
+| `--merge-gap METERS` | Interruption, in path length, that still counts as one stretch | `3` |
+| `--limit-window METERS` | Path length at the limit searched for the closest pair | `2` |
+| `--cut-radius METERS` | Maximum distance of section points from their pose | `20` |
+| `--section-time SECONDS` | Duration of a section, centred on its pose | `5` |
+| `--voxel-size METERS` | Voxel filter of each section; `0` disables it | `0.05` |
+| `--threshold METERS` | Precision/recall distance | `0.05` |
+| `--max-pose-gap SECONDS` | Longest gap between algorithm poses that is interpolated | `1` |
+| `--alignment source\|none` | Match source poses, or use Step 4 poses unchanged | `source` |
+| `--opencl MODE` | OpenCL device for rendering: `auto`, `nvidia`, `intel`, `amd` or `cpu` | `auto` |
+| `--no-views` | Skip rendering | Off |
+| `HDMAPPING_BUILD_JOBS` | Compilation parallelism of the Step 9 image | `2` |
+| `--no-force` | Preserve existing results rather than replace them | Off |
+| `ONLY_ALGOS` | Selected algorithm IDs | All |
+| `--help` | Show usage | Not set |
+
 # 3. Optional utilities
 
 ## Workspace cleanup
@@ -1239,7 +1371,7 @@ subset with `ONLY_ALGOS` and move its export folders aside, including partial fi
 # 4. Adding or changing an algorithm
 
 Every algorithm is described on one line of [algorithms.conf](algorithms.conf),
-which Steps 2, 3, 4, 7, 8 and 9 all read. A name is therefore written exactly once
+which Steps 2, 3, 4, 7, 8, 9 and 10 all read. A name is therefore written exactly once
 and cannot differ between steps.
 
 | Column | Meaning |
@@ -1249,6 +1381,7 @@ and cannot differ between steps.
 | `id` | Short name: the `data/<id>` folder, run script and, lowercased, Docker image tag |
 | `output` | Session output folder without the `output_hdmapping-` prefix; empty means no automated output |
 | `input` | `raw` (ROS1 bag), `pc` (aggregated bag), `ros2`, `ros2-lidar` or `hdmapping` (Mandeye data) |
+| `loop_closure_supported` | `yes` or `no`; `yes` is selected by `start_benchmark.sh --loop-closure-only` and enables Step 10 |
 
 The ID is case-sensitive; Docker image tags use lowercase. The algorithm's output
 name may differ from its ID. Run-script names are

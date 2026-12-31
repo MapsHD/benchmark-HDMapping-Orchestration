@@ -3,13 +3,15 @@
 set -e
 
 usage() {
-    echo "Usage: $0 [--bucket-size METERS] [--voxel-size METERS] [--threshold METERS] [--jobs N] [--no-force] [algo ...]"
+    echo "Usage: $0 [--bucket-size METERS] [--voxel-size METERS] [--threshold METERS] [--jobs N] [--no-force] [--loop-closure-only | algo ...]"
     echo
-    echo "Runs the whole benchmark pipeline (steps 1-9)."
+    echo "Runs the whole benchmark pipeline (steps 1-10)."
     echo "Checks workspace setup, dataset and prerequisite Docker images first."
     echo "Optionally pass algorithm ids (the 'id' column of algorithms.conf) to"
     echo "clone, build, run and evaluate only those, e.g.:"
     echo "  $0 sr-lio r-voxelmap pv-lio rko-lio pin-slam"
+    echo "Use --loop-closure-only to select every algorithm marked 'yes' in the"
+    echo "loop_closure_supported column of algorithms.conf (not combinable with ids)."
     echo "Use --bucket-size METERS for Step 7's registration bucket (default: 0.05 m; > 0)."
     echo "Use --voxel-size METERS for Step 8's voxel filter (default: 0.05 m; 0 disables filtering)."
     echo "Use --threshold METERS for Step 8's precision/recall agreement (default: 0.05 m; > 0)."
@@ -17,12 +19,15 @@ usage() {
     echo "Use --jobs N for simultaneous Step 8 evaluations (default: 1; positive integer)."
     echo "Step 8 shows per-worker progress and merges reports after all workers finish."
     echo "Step 9 renders FARO and the Step 8 evaluated clouds into comparison images."
-    echo "Steps 7, 8 and 9 permanently replace selected results by default."
+    echo "Step 10 finds loops in the ground truth and compares how loop-closing algorithms"
+    echo "recreate them; it is skipped when no selected algorithm supports loop closure."
+    echo "Steps 7, 8, 9 and 10 permanently replace selected results by default."
     echo "Use --no-force to preserve their existing results."
     echo "No algorithm ids = all algorithms. An unknown id aborts with the known list."
 }
 
 ALGORITHMS=()
+LOOP_CLOSURE_ONLY=0
 BUCKET_SIZE=0.05
 VOXEL_SIZE=0.05
 THRESHOLD=0.05
@@ -58,6 +63,10 @@ while [[ $# -gt 0 ]]; do
             OVERWRITE_ARGS=("$1")
             shift
             ;;
+        --loop-closure-only)
+            LOOP_CLOSURE_ONLY=1
+            shift
+            ;;
         -*)
             echo "ERROR: unknown argument: $1" >&2
             usage >&2
@@ -70,6 +79,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [[ $LOOP_CLOSURE_ONLY -eq 1 && ${#ALGORITHMS[@]} -gt 0 ]]; then
+    echo "ERROR: --loop-closure-only cannot be combined with algorithm ids: ${ALGORITHMS[*]}" >&2
+    exit 1
+fi
 
 DATA_DIR=~/hdmapping-benchmark/data
 REPO_DIR=~/hdmapping-benchmark/benchmark-HDMapping-Orchestration
@@ -96,7 +109,17 @@ for option, value, validator in (
         sys.exit(f"ERROR: invalid {option}: {error}")
 PY
 
-# Optional algorithm subset, exported so steps 2, 3, 4, 7, 8 and 9 pick it up.
+source "$REPO_DIR/algos_lib.sh"
+
+if [[ $LOOP_CLOSURE_ONLY -eq 1 ]]; then
+    mapfile -t ALGORITHMS < <(loop_closure_algo_ids)
+    if [[ ${#ALGORITHMS[@]} -eq 0 ]]; then
+        echo "ERROR: no algorithm has loop_closure_supported = yes in $ALGOS_CONF" >&2
+        exit 1
+    fi
+fi
+
+# Optional algorithm subset, exported so steps 2, 3, 4, 7, 8, 9 and 10 pick it up.
 if [[ ${#ALGORITHMS[@]} -gt 0 ]]; then
     export ONLY_ALGOS="${ALGORITHMS[*]}"
     echo "=== Restricting the benchmark to: $ONLY_ALGOS ==="
@@ -151,7 +174,6 @@ fi
 # HDMapping (Mandeye) format data, the 'hdmapping' input of algorithms.conf.
 # Checked on its own, so a setup that already has the outputs above only adds
 # this folder, and only when a selected algorithm uses it.
-source "$REPO_DIR/algos_lib.sh"
 needs_input() {
     for category in ROS1 ROS2 NON_ROS; do algo_rows "$category"; done |
         awk -F'\t' -v kind="$1" '$4 == kind { found = 1 } END { exit !found }'
@@ -240,6 +262,13 @@ sleep 5
 
 echo "=== Step 9: point_cloud_compare_step9 ==="
 bash "$REPO_DIR/point_cloud_compare_step9/run_compare_step9.sh" \
+    --data-dir "$DATA_DIR" \
+    "${OVERWRITE_ARGS[@]}"
+
+sleep 5
+
+echo "=== Step 10: loop_closure_inspection_step_10 ==="
+bash "$REPO_DIR/loop_closure_inspection_step_10/run_loop_closure_inspection_step_10.sh" \
     --data-dir "$DATA_DIR" \
     "${OVERWRITE_ARGS[@]}"
 

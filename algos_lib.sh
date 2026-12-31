@@ -1,6 +1,6 @@
 #!/bin/bash
 # Shared reader for algorithms.conf, the single source of truth for every
-# algorithm in the benchmark. Steps 2, 3, 4, 7, 8 and 9 source this file so that an
+# algorithm in the benchmark. Steps 2, 3, 4, 7, 8, 9 and 10 source this file so that an
 # algorithm's name is written exactly once and cannot drift between steps.
 
 ALGOS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,6 +34,20 @@ algo_ids() {
         /^[[:space:]]*#/ { next }
         /^[[:space:]]*$/ { next }
         { gsub(/^[ \t]+|[ \t]+$/, "", $3); print $3 }
+    ' "$ALGOS_CONF"
+}
+
+# loop_closure_algo_ids
+# Prints the id of every algorithm whose loop_closure_supported column is
+# "yes", ignoring ONLY_ALGOS.
+loop_closure_algo_ids() {
+    awk -F'|' '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*$/ { next }
+        {
+            for (i = 1; i <= NF; i++) { gsub(/^[ \t]+|[ \t]+$/, "", $i) }
+            if ($6 == "yes") print $3
+        }
     ' "$ALGOS_CONF"
 }
 

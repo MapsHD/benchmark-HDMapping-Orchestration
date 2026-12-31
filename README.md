@@ -116,7 +116,9 @@ chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/registration_st
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/point_cloud_evaluation_step8/run_evaluation_step8.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/point_cloud_compare_step9/run_compare_step9.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/point_cloud_compare_step9/compare_clouds.sh
+chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/opencl_lib.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/loop_closure_inspection_step_10/run_loop_closure_inspection_step_10.sh
+chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/loop_closure_inspection_step_10/render_loops.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/utilities/hdmapping_export/run_hdmapping_export.sh
 chmod +x ~/hdmapping-benchmark/benchmark-HDMapping-Orchestration/utilities/hdmapping_export/export_sessions.sh
 ```
@@ -198,7 +200,7 @@ only the selected algorithms with FARO.
 | `--loop-closure-only` | Select only algorithms with `loop_closure_supported` = `yes` | Off |
 | `algo ...` | Selected algorithm IDs | All, or `ONLY_ALGOS` if set |
 | `ONLY_ALGOS` | Environment-based algorithm selection when no IDs are passed | Unset |
-| `HDMAPPING_BUILD_JOBS` | Step 7/8/9 image compilation parallelism | `2` |
+| `HDMAPPING_BUILD_JOBS` | Step 7/8/9/10 image compilation parallelism | `2` |
 | `--help` | Show usage without running stages | Not set |
 
 The distance settings are independent. Bucket size and threshold must be finite
@@ -1215,6 +1217,18 @@ An algorithm without a usable pose shows its status instead of metrics:
 | `missing_trajectory` | Step 4 exported no trajectory, or an empty one |
 | `invalid_trajectory` | The trajectory file has no valid poses |
 
+#### Visual comparison
+
+The clouds of each loop are rendered with the tool and image of
+[Step 9](#step-9-render-visual-comparison-against-faro), from the same 14 views and
+fitted to 99.5% of the ground-truth points. Source points are blue and target points red, so a
+loop that was not closed shows as walls doubled in the two colours. An algorithm whose
+target section lies far away shows only the blue source section.
+
+Compared with Step 9, renders are 4096 px and mosaics 8192 px along the longer side,
+and points are drawn 5 px wide because the clouds are voxel-filtered. The OpenCL device
+is chosen as described in [OpenCL device](#opencl-device).
+
 #### Result
 
 Written to `data/step10_loop_closure/`, replacing earlier results:
@@ -1225,7 +1239,9 @@ Written to `data/step10_loop_closure/`, replacing earlier results:
 - `loop_comparison.md`: table with one row per loop and one column per algorithm
 - `loop_comparison.csv`: the same results, one line per loop and algorithm
 - `loop_clouds/loop_<n>/`: compared clouds, `ground_truth.ply` and `<algorithm-id>.ply`,
-  with the source section in blue and the target section in orange
+  with the source section in blue and the target section in red
+- `loop_views/loop_<n>/`: `mosaic/<view>.png` with all clouds of the loop side by side,
+  `full/<label>_<view>.png` with each cloud on its own, and `render.log`
 
 #### Arguments and defaults
 
@@ -1243,6 +1259,9 @@ Written to `data/step10_loop_closure/`, replacing earlier results:
 | `--threshold METERS` | Precision/recall distance | `0.05` |
 | `--max-pose-gap SECONDS` | Longest gap between algorithm poses that is interpolated | `1` |
 | `--alignment source\|none` | Match source poses, or use Step 4 poses unchanged | `source` |
+| `--opencl MODE` | OpenCL device for rendering: `auto`, `nvidia`, `intel`, `amd` or `cpu` | `auto` |
+| `--no-views` | Skip rendering | Off |
+| `HDMAPPING_BUILD_JOBS` | Compilation parallelism of the Step 9 image | `2` |
 | `--no-force` | Preserve existing results rather than replace them | Off |
 | `ONLY_ALGOS` | Selected algorithm IDs | All |
 | `--help` | Show usage | Not set |

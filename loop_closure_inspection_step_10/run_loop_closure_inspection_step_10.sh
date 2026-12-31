@@ -3,19 +3,25 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 IMAGE_NAME="hdmapping_loop_closure_inspection"
+RENDER_IMAGE_NAME="hdmapping_point_cloud_compare"
+BUILD_JOBS="${HDMAPPING_BUILD_JOBS:-2}"
+OPENCL=auto
+VIEWS=true
 DATA_DIR="$HOME/hdmapping-benchmark/data"
 OUTPUT_DIR=""
 FORCE=true
 DETECTOR_ARGS=()
 COMPARE_ARGS=()
-RESULTS=(ground_truth_loops.csv ground_truth_loops.png loop_comparison.csv loop_comparison.md loop_clouds)
+RESULTS=(ground_truth_loops.csv ground_truth_loops.png loop_comparison.csv loop_comparison.md loop_clouds loop_views)
 
 usage() {
     echo "Usage: $0 [--data-dir DIRECTORY] [--output-dir DIRECTORY] [--radius METERS]"
     echo "          [--min-time-gap SECONDS] [--merge-gap METERS] [--limit-window METERS]"
     echo "          [--cut-radius METERS] [--section-time SECONDS] [--voxel-size METERS]"
-    echo "          [--threshold METERS] [--max-pose-gap SECONDS] [--alignment source|none] [--no-force]"
+    echo "          [--threshold METERS] [--max-pose-gap SECONDS] [--alignment source|none]"
+    echo "          [--opencl auto|nvidia|intel|amd|cpu] [--no-views] [--no-force]"
     echo
     echo "Step 10: find loops in the ground-truth trajectory (<data-dir>/tum/ground_truth.tum,"
     echo "written by Step 4), draw them on a 3D plot and compare how each loop-closing"
@@ -36,6 +42,11 @@ usage() {
     echo "  --max-pose-gap  longest gap between algorithm poses that is interpolated (default: 1 s)"
     echo "  --alignment     source: move each algorithm so its source pose matches the ground"
     echo "                  truth (default); none: use the Step 4 poses as they are"
+    echo "The clouds of each loop are rendered from the same 14 views as in Step 9, source"
+    echo "points in blue and target points in red:"
+    echo "  --opencl        OpenCL device, as in Step 9 (default: auto)"
+    echo "  --no-views      skip rendering"
+    echo "Set HDMAPPING_BUILD_JOBS to limit compilation parallelism (default: 2)."
     echo "Input defaults to \$HOME/hdmapping-benchmark/data."
     echo "Output defaults to <data-dir>/step10_loop_closure."
     echo "Set ONLY_ALGOS=\"id1 id2 ...\" to select algorithms from algorithms.conf."
@@ -62,6 +73,18 @@ while [[ $# -gt 0 ]]; do
             esac
             shift 2
             ;;
+        --opencl)
+            if [[ $# -lt 2 || ! "$2" =~ ^(auto|nvidia|intel|amd|cpu)$ ]]; then
+                echo "ERROR: --opencl requires auto, nvidia, intel, amd or cpu" >&2
+                exit 1
+            fi
+            OPENCL="$2"
+            shift 2
+            ;;
+        --no-views)
+            VIEWS=false
+            shift
+            ;;
         --no-force)
             FORCE=false
             shift
@@ -74,8 +97,14 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-source "$SCRIPT_DIR/../algos_lib.sh"
+source "$REPO_DIR/algos_lib.sh"
+source "$REPO_DIR/opencl_lib.sh"
 check_only_algos
+
+if [[ ! "$BUILD_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: HDMAPPING_BUILD_JOBS must be a positive integer" >&2
+    exit 1
+fi
 
 selected=()
 loop_closing=" $(loop_closure_algo_ids | paste -sd' ' -) "
@@ -106,7 +135,7 @@ fi
 TUM_DIR="$(realpath -e -- "$DATA_DIR/tum")"
 SESSION_DIR="$(realpath -e -- "$SESSION_DIR")"
 OUTPUT_DIR="$(realpath -m -- "${OUTPUT_DIR:-$DATA_DIR/step10_loop_closure}")"
-for path in "$TUM_DIR" "$SESSION_DIR" "$OUTPUT_DIR"; do
+for path in "$TUM_DIR" "$SESSION_DIR" "$OUTPUT_DIR" "$SCRIPT_DIR"; do
     if [[ "$path" == *,* ]]; then
         echo "ERROR: Docker mount paths must not contain commas: $path" >&2
         exit 1
@@ -123,6 +152,15 @@ fi
 
 echo "Building Docker image '$IMAGE_NAME'..."
 docker build --tag "$IMAGE_NAME" "$SCRIPT_DIR"
+if [[ "$VIEWS" == true ]]; then
+    echo "Building Docker image '$RENDER_IMAGE_NAME' of Step 9 (parallel jobs: $BUILD_JOBS)..."
+    docker build \
+        --file "$REPO_DIR/point_cloud_compare_step9/Dockerfile" \
+        --build-arg "BUILD_JOBS=$BUILD_JOBS" \
+        --tag "$RENDER_IMAGE_NAME" \
+        "$REPO_DIR"
+    select_opencl_device "$OPENCL" "$RENDER_IMAGE_NAME"
+fi
 
 mkdir -p -- "$OUTPUT_DIR"
 # Results are built aside, so a failed run leaves the previous ones untouched.
@@ -147,9 +185,22 @@ run_container --env PYTHONPATH=/workspace/point_clouds_evaluation "$IMAGE_NAME" 
     /workspace/point_clouds_evaluation/.venv/bin/python /app/compare_loops.py \
     /session/session.mjs /tum /output/ground_truth_loops.csv /output "${COMPARE_ARGS[@]}"
 
+if [[ "$VIEWS" == true ]]; then
+    echo "--- Rendering the clouds of each loop"
+    docker run --rm --init \
+        "${DEVICE_ARGS[@]}" \
+        --user "$(id -u):$(id -g)" \
+        --mount "type=bind,source=$SCRIPT_DIR/render_loops.sh,target=/render_loops.sh,readonly" \
+        --mount "type=bind,source=$STAGING_DIR,target=/output" \
+        "$RENDER_IMAGE_NAME" \
+        bash /render_loops.sh "${selected[@]}"
+fi
+
 for name in "${RESULTS[@]}"; do
     rm -rf -- "${OUTPUT_DIR:?}/$name"
-    mv -- "$STAGING_DIR/$name" "$OUTPUT_DIR/$name"
+    if [[ -e "$STAGING_DIR/$name" ]]; then
+        mv -- "$STAGING_DIR/$name" "$OUTPUT_DIR/$name"
+    fi
 done
 echo "Step 10 results: $OUTPUT_DIR"
 

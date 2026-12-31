@@ -24,8 +24,8 @@ from scipy.spatial.transform import Rotation, Slerp
 
 import pointcloud_metrics as pcm
 
-SOURCE_COLOR = (0.12, 0.47, 0.71)
-TARGET_COLOR = (1.0, 0.50, 0.05)
+SOURCE_COLOR = (0, 0, 255)
+TARGET_COLOR = (255, 0, 0)
 
 # Rotation from the ground-truth sensor axes (x forward, y left, z up) to the
 # axes of the poses an algorithm publishes. Only algorithms that differ.
@@ -157,11 +157,23 @@ def voxel_filter(points, size):
 
 
 def write_cloud(path, source, target):
-    cloud = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(np.concatenate([source, target])))
-    cloud.colors = o3d.utility.Vector3dVector(np.concatenate([
-        np.tile(SOURCE_COLOR, (len(source), 1)), np.tile(TARGET_COLOR, (len(target), 1))]))
-    if not o3d.io.write_point_cloud(path, cloud):
-        raise SystemExit(f"ERROR: cannot write {path}")
+    """Binary PLY. Intensity is 0 for source and 1 for target points: the views
+    of render_loops.sh are coloured by it."""
+    vertices = np.empty(len(source) + len(target), dtype=[
+        ("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("intensity", "<f4"),
+        ("red", "u1"), ("green", "u1"), ("blue", "u1")])
+    vertices["x"], vertices["y"], vertices["z"] = np.concatenate([source, target]).T
+    is_target = np.arange(len(vertices)) >= len(source)
+    vertices["intensity"] = is_target
+    for channel, name in enumerate(("red", "green", "blue")):
+        vertices[name] = np.where(is_target, TARGET_COLOR[channel], SOURCE_COLOR[channel])
+    names = {"<f4": "float", "|u1": "uchar"}
+    header = "".join(f"property {names[vertices.dtype[name].str]} {name}\n"
+                     for name in vertices.dtype.names)
+    with open(path, "wb") as handle:
+        handle.write(f"ply\nformat binary_little_endian 1.0\nelement vertex {len(vertices)}\n"
+                     f"{header}end_header\n".encode())
+        vertices.tofile(handle)
 
 
 def evaluate(reference, candidate, threshold):
@@ -274,6 +286,7 @@ def main():
             print(f"WARNING: {algorithm}: {error}: {os.path.basename(path)}")
 
     session = Session(args.session)
+    os.makedirs(os.path.join(args.output_dir, "loop_clouds"), exist_ok=True)
     rows = []
     for loop in loops:
         times = float(loop["source_timestamp"]), float(loop["target_timestamp"])

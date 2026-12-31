@@ -8,22 +8,34 @@ DATA_DIR="$HOME/hdmapping-benchmark/data"
 OUTPUT_DIR=""
 FORCE=true
 DETECTOR_ARGS=()
-RESULTS=(ground_truth_loops.csv ground_truth_loops.png)
+COMPARE_ARGS=()
+RESULTS=(ground_truth_loops.csv ground_truth_loops.png loop_comparison.csv loop_comparison.md loop_clouds)
 
 usage() {
     echo "Usage: $0 [--data-dir DIRECTORY] [--output-dir DIRECTORY] [--radius METERS]"
-    echo "          [--min-time-gap SECONDS] [--merge-gap METERS] [--limit-window METERS] [--no-force]"
+    echo "          [--min-time-gap SECONDS] [--merge-gap METERS] [--limit-window METERS]"
+    echo "          [--cut-radius METERS] [--section-time SECONDS] [--voxel-size METERS]"
+    echo "          [--threshold METERS] [--max-pose-gap SECONDS] [--alignment source|none] [--no-force]"
     echo
     echo "Step 10: find loops in the ground-truth trajectory (<data-dir>/tum/ground_truth.tum,"
-    echo "written by Step 4) and draw them on a 3D plot of the path."
-    echo "The plot also opens in an interactive window if a display is available; close it"
-    echo "to continue. Unset DISPLAY to run without the window."
+    echo "written by Step 4), draw them on a 3D plot and compare how each loop-closing"
+    echo "algorithm recreates the point cloud of every loop."
+    echo "The plot opens in an interactive window at the end if a display is available; close"
+    echo "it to finish. Unset DISPLAY to run without the window."
     echo "Skipped when no selected algorithm has loop_closure_supported = yes in algorithms.conf."
     echo "Use --radius for the maximum distance between the two loop poses (default: 0.7 m)."
     echo "Use --min-time-gap for the minimum time between them (default: 30 s)."
     echo "A stretch driven back and forth yields one loop, at its limit:"
     echo "  --merge-gap     stretches interrupted for a shorter path than this are one (default: 3 m)"
     echo "  --limit-window  path length at the limit searched for the closest pair (default: 2 m)"
+    echo "Comparison of the ground-truth sections placed at ground-truth and algorithm poses:"
+    echo "  --cut-radius    maximum distance of points from their pose (default: 20 m)"
+    echo "  --section-time  duration of a section, centred on its pose (default: 5 s)"
+    echo "  --voxel-size    voxel filter of each section, 0 disables it (default: 0.05 m)"
+    echo "  --threshold     precision/recall distance (default: 0.05 m)"
+    echo "  --max-pose-gap  longest gap between algorithm poses that is interpolated (default: 1 s)"
+    echo "  --alignment     source: move each algorithm so its source pose matches the ground"
+    echo "                  truth (default); none: use the Step 4 poses as they are"
     echo "Input defaults to \$HOME/hdmapping-benchmark/data."
     echo "Output defaults to <data-dir>/step10_loop_closure."
     echo "Set ONLY_ALGOS=\"id1 id2 ...\" to select algorithms from algorithms.conf."
@@ -36,7 +48,8 @@ while [[ $# -gt 0 ]]; do
             usage
             exit 0
             ;;
-        --data-dir|--output-dir|--radius|--min-time-gap|--merge-gap|--limit-window)
+        --data-dir|--output-dir|--radius|--min-time-gap|--merge-gap|--limit-window|\
+        --cut-radius|--section-time|--voxel-size|--threshold|--max-pose-gap|--alignment)
             if [[ $# -lt 2 || -z "$2" || "$2" == --* ]]; then
                 echo "ERROR: $1 requires a value" >&2
                 exit 1
@@ -44,7 +57,8 @@ while [[ $# -gt 0 ]]; do
             case "$1" in
                 --data-dir) DATA_DIR="$2" ;;
                 --output-dir) OUTPUT_DIR="$2" ;;
-                *) DETECTOR_ARGS+=("$1=$2") ;;
+                --radius|--min-time-gap|--merge-gap|--limit-window) DETECTOR_ARGS+=("$1=$2") ;;
+                *) COMPARE_ARGS+=("$1=$2") ;;
             esac
             shift 2
             ;;
@@ -64,10 +78,14 @@ source "$SCRIPT_DIR/../algos_lib.sh"
 check_only_algos
 
 selected=()
-for id in $(loop_closure_algo_ids); do
-    if [[ -z "${ONLY_ALGOS:-}" || " $ONLY_ALGOS " == *" $id "* ]]; then
-        selected+=("$id")
-    fi
+loop_closing=" $(loop_closure_algo_ids | paste -sd' ' -) "
+for category in ROS1 ROS2 NON_ROS; do
+    while IFS=$'\t' read -r _repo id output _input; do
+        if [[ "$loop_closing" == *" $id "* ]]; then
+            selected+=("$id")
+            COMPARE_ARGS+=("--algorithm=$id=$output")
+        fi
+    done < <(algo_rows "$category")
 done
 if [[ ${#selected[@]} -eq 0 ]]; then
     echo "No selected algorithm supports loop closure. Skipping Step 10."
@@ -80,9 +98,15 @@ if [[ ! -s "$GROUND_TRUTH" ]]; then
     echo "ERROR: missing or empty ground-truth trajectory: $GROUND_TRUTH; run Step 4 first" >&2
     exit 1
 fi
-GROUND_TRUTH="$(realpath -e -- "$GROUND_TRUTH")"
+SESSION_DIR="$DATA_DIR/HDMappingGroundTruth/lio_result_0"
+if [[ ! -s "$SESSION_DIR/session.mjs" ]]; then
+    echo "ERROR: missing ground-truth session: $SESSION_DIR/session.mjs" >&2
+    exit 1
+fi
+TUM_DIR="$(realpath -e -- "$DATA_DIR/tum")"
+SESSION_DIR="$(realpath -e -- "$SESSION_DIR")"
 OUTPUT_DIR="$(realpath -m -- "${OUTPUT_DIR:-$DATA_DIR/step10_loop_closure}")"
-for path in "$GROUND_TRUTH" "$OUTPUT_DIR"; do
+for path in "$TUM_DIR" "$SESSION_DIR" "$OUTPUT_DIR"; do
     if [[ "$path" == *,* ]]; then
         echo "ERROR: Docker mount paths must not contain commas: $path" >&2
         exit 1
@@ -100,20 +124,41 @@ fi
 echo "Building Docker image '$IMAGE_NAME'..."
 docker build --tag "$IMAGE_NAME" "$SCRIPT_DIR"
 
-# The plot opens a window, so give the container the same X access as Step 5.
-DISPLAY_ARGS=()
+mkdir -p -- "$OUTPUT_DIR"
+# Results are built aside, so a failed run leaves the previous ones untouched.
+STAGING_DIR="$(mktemp -d "$OUTPUT_DIR/.step10.XXXXXX")"
+trap 'rm -rf -- "$STAGING_DIR"' EXIT
+
+run_container() {
+    docker run --rm --init \
+        --user "$(id -u):$(id -g)" \
+        --mount "type=bind,source=$TUM_DIR,target=/tum,readonly" \
+        --mount "type=bind,source=$SESSION_DIR,target=/session,readonly" \
+        --mount "type=bind,source=$STAGING_DIR,target=/output" \
+        "$@"
+}
+
+echo "--- Finding loops in the ground truth"
+run_container "$IMAGE_NAME" \
+    /usr/bin/python3 /app/inspect_loops.py /tum/ground_truth.tum /output "${DETECTOR_ARGS[@]}"
+
+echo "--- Comparing the loops of each algorithm"
+run_container --env PYTHONPATH=/workspace/point_clouds_evaluation "$IMAGE_NAME" \
+    /workspace/point_clouds_evaluation/.venv/bin/python /app/compare_loops.py \
+    /session/session.mjs /tum /output/ground_truth_loops.csv /output "${COMPARE_ARGS[@]}"
+
+for name in "${RESULTS[@]}"; do
+    rm -rf -- "${OUTPUT_DIR:?}/$name"
+    mv -- "$STAGING_DIR/$name" "$OUTPUT_DIR/$name"
+done
+echo "Step 10 results: $OUTPUT_DIR"
+
+# Last, because it waits until the window is closed. Same X access as Step 5.
 if [[ -n "${DISPLAY:-}" ]]; then
     xhost +local:docker >/dev/null || echo "WARNING: xhost failed; the plot window may not open" >&2
-    DISPLAY_ARGS=(--network host --env "DISPLAY=$DISPLAY" --volume /tmp/.X11-unix:/tmp/.X11-unix)
+    run_container --network host --env "DISPLAY=$DISPLAY" \
+        --volume /tmp/.X11-unix:/tmp/.X11-unix "$IMAGE_NAME" \
+        /usr/bin/python3 /app/inspect_loops.py /tum/ground_truth.tum /output --window "${DETECTOR_ARGS[@]}"
+else
+    echo "No display: the plot window is not opened."
 fi
-
-mkdir -p -- "$OUTPUT_DIR"
-docker run --rm --init \
-    "${DISPLAY_ARGS[@]}" \
-    --user "$(id -u):$(id -g)" \
-    --mount "type=bind,source=$GROUND_TRUTH,target=/input/ground_truth.tum,readonly" \
-    --mount "type=bind,source=$OUTPUT_DIR,target=/output" \
-    "$IMAGE_NAME" \
-    python3 /app/inspect_loops.py /input/ground_truth.tum /output --name ground_truth "${DETECTOR_ARGS[@]}"
-
-echo "Step 10 results: $OUTPUT_DIR"

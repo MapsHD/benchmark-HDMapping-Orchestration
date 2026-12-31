@@ -170,6 +170,8 @@ def main():
                         help="revisited stretches interrupted for less than this path length are one [m]")
     parser.add_argument("--limit-window", type=float, default=2.0,
                         help="path length at the limit of a stretch searched for the closest pair [m]")
+    parser.add_argument("--window", action="store_true",
+                        help="show the plot in a window instead of writing the files")
     args = parser.parse_args()
     for option in ("radius", "min_time_gap", "merge_gap", "limit_window"):
         value = getattr(args, option)
@@ -186,22 +188,18 @@ def main():
         print(f"  {number}: source t={times[i] - times[0]:.1f} s, target t={times[j] - times[0]:.1f} s, "
               f"gap {times[j] - times[i]:.1f} s, distance {dist:.3f} m")
 
-    csv_path = os.path.join(args.output_dir, f"{args.name}_loops.csv")
-    png_path = os.path.join(args.output_dir, f"{args.name}_loops.png")
-    write_csv(csv_path, times, positions, loops)
     fig = draw(f"{args.name}: {len(loops)} loop(s) within {args.radius:g} m, "
                f"at least {args.min_time_gap:g} s apart", times, positions, loops, args.radius)
-    # Saved first, so the picture exists whatever happens to the window.
-    fig.savefig(png_path, dpi=150)
-
-    if not os.environ.get("DISPLAY"):
-        print("No display: the plot window is not opened.")
+    if args.window:
+        print("Showing the loops; close the window to finish.", flush=True)
+        try:
+            show_window(f"Step 10: {args.name} loops", fig)
+        except Exception as error:
+            print(f"Cannot open the plot window: {error}")
         return
-    print("Showing the plot; close its window to continue.", flush=True)
-    try:
-        show_window(f"Step 10: {args.name} loops", fig)
-    except Exception as error:
-        print(f"Cannot open the plot window: {error}")
+
+    write_csv(os.path.join(args.output_dir, f"{args.name}_loops.csv"), times, positions, loops)
+    fig.savefig(os.path.join(args.output_dir, f"{args.name}_loops.png"), dpi=150)
 
 
 if __name__ == "__main__":

@@ -139,8 +139,8 @@ the selection and print the known IDs.
 Step 9 renders FARO and every cloud Step 8 evaluated into
 comparison images; it has no settings of its own in the runner and uses
 `--opencl auto` (NVIDIA GPU, then Intel or AMD GPU, then CPU).
-Step 10 runs last and finds loops in the ground-truth trajectory. It is skipped
-when no selected algorithm supports loop closure.
+Step 10 runs last, finds loops in the ground-truth trajectory and compares how each
+loop-closing algorithm recreates them. It is skipped when no selected algorithm supports loop closure.
 The [optional utilities](#3-optional-utilities) are not part of this pipeline.
 
 ### Run with defaults
@@ -1151,10 +1151,11 @@ the evaluation directory.
 
 ### Step 10 Inspect loop closures
 
-Finds loops in the ground-truth trajectory and draws them on a 3D plot. Requires
-`data/tum/ground_truth.tum` from Step 4. The step is skipped when none of the
+Finds loops in the ground-truth trajectory, draws them on a 3D plot and compares how
+each loop-closing algorithm recreates the point cloud of every loop. Requires the
+trajectories in `data/tum` from Step 4 and `HDMappingGroundTruth/lio_result_0`. The step is skipped when none of the
 selected algorithms has `loop_closure_supported` = `yes` in
-[algorithms.conf](algorithms.conf). Algorithm trajectories are not inspected yet.
+[algorithms.conf](algorithms.conf); only those algorithms are compared.
 
 #### Run with defaults
 
@@ -1163,8 +1164,8 @@ selected algorithms has `loop_closure_supported` = `yes` in
 ```
 
 The plot is saved and, when a display is available, also opened in an interactive
-window (drag to rotate, right-drag to zoom). The step, and so the full automation,
-waits until the window is closed. Set `DISPLAY=` to run without it.
+window at the end (drag to rotate, right-drag to zoom). The step, and so the full
+automation, waits until the window is closed. Set `DISPLAY=` to run without it.
 
 #### Loop definition
 
@@ -1177,13 +1178,54 @@ its limit: where the source first enters the stretch, which is where the target
 finally leaves it. The closest pair within `--limit-window` of that limit is
 reported. Stretches interrupted for less than `--merge-gap` count as one.
 
+#### Comparison
+
+1. For each loop, two sections are cut from the ground-truth session: the points
+   recorded within `--section-time` centred on the source and target timestamps, at
+   most `--cut-radius` from the respective pose. Each is voxel-filtered on its own.
+2. Both sections placed at their ground-truth poses form the reference cloud.
+3. The same sections placed at the algorithm's poses for these timestamps form its
+   cloud. Poses are interpolated between the two nearest ones, at most
+   `--max-pose-gap` apart.
+4. The two clouds are compared with the evaluator of
+   [Step 8](#step-8-evaluate-registered-point-clouds-against-faro).
+
+By default (`--alignment source`) each algorithm is moved so that its source pose
+matches the ground truth. Only the error between source and target counts then, not
+how well Step 4 aligned the whole trajectory. As a consequence the source section
+always matches exactly, so precision, recall and F-score never drop to 0. Even a
+completely wrong target leaves an F-score of about 0.45-0.7 here, depending on the
+loop. Compare algorithms within a loop, not
+F-scores between loops. `--alignment none` uses the Step 4 poses unchanged.
+
+Metrics are those of Step 8, with the ground-truth sections in place of FARO. Both
+clouds hold the same points in the same order, so RMSE is the true displacement of
+the points. The pose error is the translation and rotation error of the motion from
+source to target; it does not depend on alignment.
+
+Algorithms must publish poses in the sensor axes of the ground truth. LeGO-LOAM uses
+camera axes and is converted; add other exceptions to `BODY_AXES` in
+[compare_loops.py](loop_closure_inspection_step_10/compare_loops.py).
+
+An algorithm without a usable pose shows its status instead of metrics:
+
+| Status | Meaning |
+| --- | --- |
+| `no_pose` | The trajectory does not cover the source or target timestamp |
+| `missing_trajectory` | Step 4 exported no trajectory, or an empty one |
+| `invalid_trajectory` | The trajectory file has no valid poses |
+
 #### Result
 
-Written to `data/step10_loop_closure/`:
+Written to `data/step10_loop_closure/`, replacing earlier results:
 
 - `ground_truth_loops.png`: path coloured by time, with source and target points and
   a sphere of the loop radius around each loop
 - `ground_truth_loops.csv`: timestamps, positions, time gap and distance of each loop
+- `loop_comparison.md`: table with one row per loop and one column per algorithm
+- `loop_comparison.csv`: the same results, one line per loop and algorithm
+- `loop_clouds/loop_<n>/`: compared clouds, `ground_truth.ply` and `<algorithm-id>.ply`,
+  with the source section in blue and the target section in orange
 
 #### Arguments and defaults
 
@@ -1195,6 +1237,12 @@ Written to `data/step10_loop_closure/`:
 | `--min-time-gap SECONDS` | Minimum time between source and target | `30` |
 | `--merge-gap METERS` | Interruption, in path length, that still counts as one stretch | `3` |
 | `--limit-window METERS` | Path length at the limit searched for the closest pair | `2` |
+| `--cut-radius METERS` | Maximum distance of section points from their pose | `20` |
+| `--section-time SECONDS` | Duration of a section, centred on its pose | `5` |
+| `--voxel-size METERS` | Voxel filter of each section; `0` disables it | `0.05` |
+| `--threshold METERS` | Precision/recall distance | `0.05` |
+| `--max-pose-gap SECONDS` | Longest gap between algorithm poses that is interpolated | `1` |
+| `--alignment source\|none` | Match source poses, or use Step 4 poses unchanged | `source` |
 | `--no-force` | Preserve existing results rather than replace them | Off |
 | `ONLY_ALGOS` | Selected algorithm IDs | All |
 | `--help` | Show usage | Not set |

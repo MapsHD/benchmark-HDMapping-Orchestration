@@ -37,6 +37,20 @@ algo_ids() {
     ' "$ALGOS_CONF"
 }
 
+# loop_closure_algo_ids
+# Prints the ids whose loop_closure_supported column is "yes", ignoring ONLY_ALGOS.
+loop_closure_algo_ids() {
+    awk -F'|' '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*$/ { next }
+        {
+            gsub(/^[ \t]+|[ \t]+$/, "", $3)
+            gsub(/^[ \t]+|[ \t]+$/, "", $6)
+            if ($6 == "yes") print $3
+        }
+    ' "$ALGOS_CONF"
+}
+
 # check_only_algos
 # Fails early on a misspelled name in ONLY_ALGOS, instead of silently running
 # nothing. This is the drift that used to bite: "superodom" vs "superOdom".

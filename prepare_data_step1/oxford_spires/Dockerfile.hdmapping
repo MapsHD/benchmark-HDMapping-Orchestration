@@ -47,7 +47,10 @@ ARG HDMAPPING_REPO=https://github.com/MapsHD/HDMapping.git
 ARG HDMAPPING_REF=canonical-bag
 
 COPY . /workspace/context
+# Protocol v0: GitHub can answer anonymous HTTP/1.1 + protocol v2 fetches from a container
+# with 401 ("could not read Username"). Global, so CMake's FetchContent (mcap) uses it too.
 RUN git config --global http.version HTTP/1.1 && \
+    git config --global protocol.version 0 && \
     if [ -d /workspace/context/HDMapping ]; then \
         mv /workspace/context/HDMapping /workspace/HDMapping; \
     else \

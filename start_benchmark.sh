@@ -3,7 +3,7 @@
 set -e
 
 usage() {
-    echo "Usage: $0 [--bucket-size METERS] [--voxel-size METERS] [--threshold METERS] [--jobs N] [--no-force] [algo ...]"
+    echo "Usage: $0 [--bucket-size METERS] [--voxel-size METERS] [--threshold METERS] [--jobs N] [--no-force] [--loop-closure-only | algo ...]"
     echo
     echo "Runs the whole benchmark pipeline (steps 1-8) on one Oxford Spires sequence."
     echo "Step 1 downloads it (if needed) and converts it to the canonical bag; see README, 'Oxford Spires'."
@@ -13,6 +13,8 @@ usage() {
     echo "Optionally pass algorithm ids (the 'id' column of algorithms.conf) to"
     echo "clone, build, run and evaluate only those, e.g.:"
     echo "  $0 sr-lio r-voxelmap pv-lio rko-lio pin-slam"
+    echo "Use --loop-closure-only to run only the algorithms marked 'yes' in the"
+    echo "loop_closure_supported column of algorithms.conf (not together with algorithm ids)."
     echo "Use --bucket-size METERS for Step 7's registration bucket (default: 0.05 m; > 0)."
     echo "Use --voxel-size METERS for Step 8's voxel filter (default: 0.05 m; 0 disables filtering)."
     echo "Use --threshold METERS for Step 8's precision/recall agreement (default: 0.05 m; > 0)."
@@ -25,6 +27,7 @@ usage() {
 }
 
 ALGORITHMS=()
+LOOP_CLOSURE_ONLY=false
 BUCKET_SIZE=0.05
 VOXEL_SIZE=0.05
 THRESHOLD=0.05
@@ -60,6 +63,10 @@ while [[ $# -gt 0 ]]; do
             OVERWRITE_ARGS=("$1")
             shift
             ;;
+        --loop-closure-only)
+            LOOP_CLOSURE_ONLY=true
+            shift
+            ;;
         -*)
             echo "ERROR: unknown argument: $1" >&2
             usage >&2
@@ -74,6 +81,18 @@ done
 
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [[ "$LOOP_CLOSURE_ONLY" == true ]]; then
+    if [[ ${#ALGORITHMS[@]} -gt 0 ]]; then
+        echo "ERROR: --loop-closure-only cannot be combined with algorithm ids: ${ALGORITHMS[*]}" >&2
+        exit 1
+    fi
+    source "$REPO_DIR/algos_lib.sh"
+    mapfile -t ALGORITHMS < <(loop_closure_algo_ids)
+    if [[ ${#ALGORITHMS[@]} -eq 0 ]]; then
+        echo "ERROR: no algorithm has loop_closure_supported = yes in $ALGOS_CONF" >&2
+        exit 1
+    fi
+fi
 # DATASET=oxford (default) or kitti (KITTI_SEQUENCE, default 07; no TLS map, so no steps 7-8).
 DATASET="${DATASET:-oxford}"
 export DATASET

@@ -214,6 +214,7 @@ between runs on the same commits, and a lot for algorithms that are close to div
 | Option | Where | Default |
 |---|---|---|
 | `algo ...` / `ONLY_ALGOS` | `start_benchmark.sh` / Steps 2, 3, 4, 7, 8 | all |
+| `--loop-closure-only` | `start_benchmark.sh`: only algorithms with `loop_closure_supported` = `yes` in `algorithms.conf`; not together with `algo ...` | off |
 | `DATASET` (`oxford` \| `kitti`) | `start_benchmark.sh`, `validate.sh` | `oxford` |
 | `KITTI_SEQUENCE` | `start_benchmark.sh`, `validate.sh` with `DATASET=kitti` | `07` |
 | `OXFORD_SPIRES_SEQUENCE` | `start_benchmark.sh`, Step 1 | `2024-03-12-keble-college-02` |

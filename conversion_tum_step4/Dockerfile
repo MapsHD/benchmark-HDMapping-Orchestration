@@ -48,8 +48,17 @@ RUN wget https://github.com/Kitware/CMake/releases/download/v4.0.0/cmake-4.0.0-l
 
 WORKDIR /workspace
 
+# Last HDMapping commit with pybind support (multi_session_registration_py).
+ARG HDMAPPING_COMMIT=54cdb656fd21bb64d827f8b1c29df87ec036d07e
+
+# Protocol v0: GitHub can answer anonymous HTTP/1.1 + protocol v2 fetches from a container
+# with 401 ("could not read Username").
 RUN git config --global http.version HTTP/1.1 && \
-git clone https://github.com/MapsHD/HDMapping.git --recursive
+    git config --global protocol.version 0 && \
+    git clone https://github.com/MapsHD/HDMapping.git && \
+    cd HDMapping && \
+    git checkout "$HDMAPPING_COMMIT" && \
+    git submodule update --init --recursive
 
 WORKDIR /workspace/HDMapping
 
